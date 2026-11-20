@@ -302,7 +302,8 @@ to the explicit-approval product principle; approval and isolation remain
 future security work. Interactive chat executes calls serially with at most
 eight tool rounds per turn. One-shot `ask` does not use tools.
 
-Sources and deterministic fixtures live under `tools/<category>/<name>/` and
+Tool sources and manifests live under `src/tool/<category>/<name>/`, alongside
+the tool infrastructure files in `src/tool/`. Deterministic fixtures live under
 `tests/tools/<category>/<name>/`. CMake builds/installs each module next to its
 manifest under `share/octopus/tools`. The CLI resolves resources relative to
 the executable, independently of cwd. Tests require no model or llama linkage:

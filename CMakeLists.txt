@@ -18,9 +18,9 @@ set(OCTOPUS_FORMAT_SOURCES
         include/octopus/tool/activity.hpp
         test/tool/activity_test.cpp
         test/tool/legacy_module_fixture.cpp
-        tools/os/exec/main.cpp
-        tools/os/exec/process.hpp
-        tools/os/exec/process_posix.cpp
+        src/tool/os/exec/main.cpp
+        src/tool/os/exec/process.hpp
+        src/tool/os/exec/process_posix.cpp
         tests/tools/os/exec/exec_test.cpp
         tests/tools/os/exec/process_fixture.cpp
         include/octopus/tool/tool.hpp
@@ -31,7 +31,7 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/manifest.cpp
         src/tool/loader.cpp
         include/octopus/tool/module.hpp
-        tools/misc/hello_world/main.cpp
+        src/tool/misc/hello_world/main.cpp
         tests/tools/misc/hello_world/hello_world_test.cpp
         include/octopus/tool/resources.hpp
         src/tool/resources.cpp
@@ -112,9 +112,9 @@ target_compile_features(octopus_cli PUBLIC cxx_std_17)
 target_compile_options(octopus_cli PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 add_library(octopus_tool STATIC src/tool/schema.cpp src/tool/tool.cpp src/tool/manifest.cpp src/tool/resources.cpp src/tool/loader.cpp)
-file(COPY tools/ DESTINATION ${CMAKE_BINARY_DIR}/share/octopus/tools FILES_MATCHING PATTERN "manifest.json")
-install(DIRECTORY tools/ DESTINATION share/octopus/tools FILES_MATCHING PATTERN "manifest.json")
-add_library(octopus_tool_hello_world MODULE tools/misc/hello_world/main.cpp)
+file(COPY src/tool/ DESTINATION ${CMAKE_BINARY_DIR}/share/octopus/tools FILES_MATCHING PATTERN "manifest.json")
+install(DIRECTORY src/tool/ DESTINATION share/octopus/tools FILES_MATCHING PATTERN "manifest.json")
+add_library(octopus_tool_hello_world MODULE src/tool/misc/hello_world/main.cpp)
 target_include_directories(octopus_tool_hello_world PRIVATE include)
 target_compile_features(octopus_tool_hello_world PRIVATE cxx_std_17)
 target_compile_options(octopus_tool_hello_world PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -129,7 +129,7 @@ target_link_libraries(octopus_tool PUBLIC nlohmann_json::nlohmann_json)
 target_compile_options(octopus_tool PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 
-add_library(octopus_tool_os_exec MODULE tools/os/exec/main.cpp tools/os/exec/process_posix.cpp)
+add_library(octopus_tool_os_exec MODULE src/tool/os/exec/main.cpp src/tool/os/exec/process_posix.cpp)
 target_include_directories(octopus_tool_os_exec PRIVATE include)
 target_compile_features(octopus_tool_os_exec PRIVATE cxx_std_17)
 target_compile_options(octopus_tool_os_exec PRIVATE -Wall -Wextra -Wpedantic -Werror)
