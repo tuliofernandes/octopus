@@ -47,6 +47,39 @@ class Backend : public octopus::llm::InferenceBackend {
     }
 };
 
+/* Interpret the cursor and erase operations used by the transcript renderer. */
+std::string visibleTranscript(const std::string &output) {
+    std::vector<std::string> rows(1);
+    std::size_t row = 0, column = 0;
+    for (std::size_t i = 0; i < output.size(); ++i) {
+        const char ch = output[i];
+        if (ch == '\x1b' && i + 1 < output.size() && output[i + 1] == '[') {
+            i += 2;
+            while (i < output.size() && (output[i] < '@' || output[i] > '~'))
+                ++i;
+            if (i < output.size() && output[i] == 'K')
+                rows[row].clear();
+            else if (i < output.size() && output[i] == 'A' && row > 0)
+                --row;
+        } else if (ch == '\r') {
+            column = 0;
+        } else if (ch == '\n') {
+            ++row;
+            column = 0;
+            if (rows.size() <= row)
+                rows.resize(row + 1);
+        } else if (static_cast<unsigned char>(ch) >= 0x20) {
+            if (rows[row].size() <= column)
+                rows[row].resize(column + 1, ' ');
+            rows[row][column++] = ch;
+        }
+    }
+    std::string result;
+    for (const auto &line : rows)
+        result += line;
+    return result;
+}
+
 } /* namespace */
 
 TEST_CASE("chat executes one call and passes its correlated result to the next "
@@ -518,4 +551,46 @@ TEST_CASE("generation diagnostics retain failures and cancellation despite callb
             CHECK(completion.error() == "backend unavailable");
         CHECK(chat.history().messages.empty());
     }
+}
+
+TEST_CASE("fast os.exec commands remain visible in the completed chat transcript") {
+    Compiler compiler;
+
+    class ExecParser : public octopus::llm::AssistantResponseParser {
+      public:
+        octopus::llm::ParseResult
+        parse(const octopus::llm::RawCompletion &completion) const override {
+            if (completion.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"",
+                       "os.exec",
+                       {{"program", "/bin/echo"},
+                        {"args",
+                         {"a long argument that crosses a narrow terminal", "last-argument"}}}},
+                      {"", "os.exec", {{"program", "/bin/sh"}, {"args", {"-c", "exit 2"}}}}}});
+            return octopus::llm::ParseResult::success({completion.text});
+        }
+    } parser;
+
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    octopus::tool::loadTools(registry, TOOL_RESOURCE_ROOT);
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    octopus::ChatPresentation presentation;
+    presentation.capabilities = {true, true, true, false, false, false, 30};
+    std::istringstream input("call\n");
+    std::ostringstream output, errors;
+    REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
+            0);
+    const auto screen = visibleTranscript(output.str());
+    CHECK(screen.find("Running \"/bin/echo\" \"a long argument that crosses a narrow terminal\" "
+                      "\"last-argument\"") != std::string::npos);
+    CHECK(screen.find("Done.") != std::string::npos);
+    CHECK(screen.find("Running \"/bin/sh\" \"-c\" \"exit 2\"") != std::string::npos);
+    CHECK(screen.find("Error.") != std::string::npos);
 }

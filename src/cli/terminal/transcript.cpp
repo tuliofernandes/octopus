@@ -128,6 +128,26 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     std::lock_guard<std::mutex> lock(output_mutex_);
     if (spinner_stop_requested_ || !activity_visible_)
         return;
+    const auto width = currentWidth();
+    if (width && *width >= 4) {
+        std::size_t offset = 0;
+        while (offset < activity_label_.size()) {
+            const auto begin = offset;
+            std::size_t cells = 0;
+            while (offset < activity_label_.size()) {
+                const auto decoded = cli_detail::decodeCodePoint(activity_label_, offset);
+                const auto count = cli_detail::terminalCellWidth(decoded.value);
+                if (cells + count >= *width)
+                    break;
+                cells += count;
+                offset += decoded.bytes;
+            }
+            if (offset == begin)
+                break;
+            writeActivityLocked(std::string_view(activity_label_).substr(begin, offset - begin),
+                                true);
+        }
+    }
     activity_label_.clear();
     activity_error_ = error;
     writeActivityLocked(text, true);
