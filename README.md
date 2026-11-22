@@ -281,8 +281,8 @@ width. Consecutive tool lines stay adjacent, while a blank line separates the
 spinner and assistant prose from surrounding content. While `os.exec` runs, a
 bounded output area shows up to two labeled tail lines. Tool previews, details
 and the blank separator before assistant text use the same response background
-when available. Labels use an explicit muted foreground blended 70% from the
-terminal foreground and 30% from the response background; errors remain red.
+when available. Labels use an explicit muted foreground blended equally from the
+terminal foreground and the response background; errors remain red.
 Foreground detection uses OSC 10 or the approximate `COLORFGBG` palette, with
 a contrast-based neutral fallback when unavailable. The OSC 10/11 query shares
 a 100 ms deadline and is skipped if input is already pending; input arriving

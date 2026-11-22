@@ -747,11 +747,11 @@ TEST_CASE("tool activity uses the response background for live details and compl
     renderer.renderAssistant("answer");
     const auto text = out.str();
     const std::string bg = "\x1b[48;2;16;24;32m";
-    CHECK(text.find(bg + "\x1b[38;2;159;133;108m* Running command\x1b[K\x1b[0m") !=
+    CHECK(text.find(bg + "\x1b[38;2;118;102;86m* Running command\x1b[K\x1b[0m") !=
           std::string::npos);
-    CHECK(text.find(bg + "\x1b[38;2;159;133;108mstdout: live output\x1b[K\x1b[0m") !=
+    CHECK(text.find(bg + "\x1b[38;2;118;102;86mstdout: live output\x1b[K\x1b[0m") !=
           std::string::npos);
-    CHECK(text.find(bg + "\x1b[38;2;159;133;108m* Running command     23ms.\x1b[K\x1b[0m") !=
+    CHECK(text.find(bg + "\x1b[38;2;118;102;86m* Running command     23ms.\x1b[K\x1b[0m") !=
           std::string::npos);
     CHECK(text.find(bg + "answer\x1b[K\x1b[0m") != std::string::npos);
 }
@@ -810,7 +810,7 @@ TEST_CASE("tool labels use a muted theme foreground in truecolor") {
         renderer.updateActivity("Running command");
         renderer.finishActivity("23ms.", false);
         renderer.stopSpinner();
-        const auto foreground = light ? "\x1b[38;2;100;111;122m" : "\x1b[38;2;160;135;110m";
+        const auto foreground = light ? "\x1b[38;2;140;145;150m" : "\x1b[38;2;120;105;90m";
         const auto text = out.str();
         CHECK(text.find(std::string(foreground) + "* Running command\x1b[K") != std::string::npos);
         CHECK(text.find(std::string(foreground) + "* Running command     23ms.\x1b[K") !=
@@ -828,7 +828,7 @@ TEST_CASE("tool labels support indexed color and retain red errors") {
     renderer.updateActivity("Running command");
     renderer.finishActivity("23ms, error.", true);
     renderer.stopSpinner();
-    CHECK(out.str().find("\x1b[38;5;137m* Running command") != std::string::npos);
+    CHECK(out.str().find("\x1b[38;5;95m* Running command") != std::string::npos);
     CHECK(out.str().find("\x1b[31m* Running command     23ms, error.") != std::string::npos);
 }
 

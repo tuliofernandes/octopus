@@ -313,7 +313,7 @@ std::string cli_detail::mutedForegroundPrefix(const TerminalCapabilities &capabi
         relativeLuminance(background) < 0.5 ? TerminalRgb{220, 220, 220} : TerminalRgb{40, 40, 40};
     const auto foreground = capabilities.terminal_foreground.value_or(assumed);
     const auto blend = [](std::uint8_t fg, std::uint8_t bg) {
-        return static_cast<std::uint8_t>((7U * fg + 3U * bg + 5U) / 10U);
+        return static_cast<std::uint8_t>((fg + bg + 1U) / 2U);
     };
     const TerminalRgb muted{blend(foreground.red, background.red),
                             blend(foreground.green, background.green),
