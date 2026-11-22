@@ -11,7 +11,7 @@ namespace octopus::tool {
 struct ToolModule {
     unsigned version;
     std::string (*validate)(const nlohmann::json &);
-    Outcome (*execute)(const nlohmann::json &, const core::CancellationToken *);
+    Outcome (*execute)(const nlohmann::json &, const core::CancellationToken *, ActivitySink *);
     ActivityDescriptor (*label)(const nlohmann::json &) = nullptr;
 };
 

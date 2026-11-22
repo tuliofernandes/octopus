@@ -13,10 +13,11 @@ std::string validate(const nlohmann::json &args) {
 }
 
 octopus::tool::Outcome execute(const nlohmann::json &args,
-                               const octopus::core::CancellationToken *cancel) {
+                               const octopus::core::CancellationToken *cancel,
+                               octopus::tool::ActivitySink *sink) {
     return octopus::tool::os_exec::run(
         {args.at("program").get<std::string>(), args.at("args").get<std::vector<std::string>>()},
-        cancel);
+        cancel, sink);
 }
 
 octopus::tool::ActivityDescriptor label(const nlohmann::json &args) {

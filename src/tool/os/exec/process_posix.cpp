@@ -210,7 +210,8 @@ struct Capture {
 
 } /* namespace */
 
-Outcome run(const CommandRequest &request, const core::CancellationToken *cancellation) {
+Outcome run(const CommandRequest &request, const core::CancellationToken *cancellation,
+            ActivitySink *sink) {
     auto output = makePipe();
     auto error = makePipe();
     std::vector<std::string> environment;
@@ -266,6 +267,9 @@ Outcome run(const CommandRequest &request, const core::CancellationToken *cancel
                 auto count = read(reader.get(), buffer.data(), std::min(budget, buffer.size()));
                 if (count > 0) {
                     captures[index].append(buffer.data(), static_cast<std::size_t>(count));
+                    if (sink)
+                        sink->update({index == 0 ? "stdout" : "stderr",
+                                      std::string(buffer.data(), static_cast<std::size_t>(count))});
                     budget -= static_cast<std::size_t>(count);
                 } else if (count == 0) {
                     reader.reset();
@@ -317,8 +321,7 @@ Outcome run(const CommandRequest &request, const core::CancellationToken *cancel
         return {cancelled ? Status::Cancelled
                           : (WIFEXITED(status) && WEXITSTATUS(status) == 0 ? Status::Success
                                                                            : Status::Failure),
-                std::move(result),
-                std::move(summary)};
+                std::move(result), std::move(summary)};
     } catch (...) {
         child.terminate();
         output[0].reset();

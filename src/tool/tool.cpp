@@ -11,6 +11,18 @@ namespace octopus::tool {
 
 bool Registry::add(Definition definition, Handler handler, ArgumentValidator validator,
                    ActivityLabel label) {
+    if (!handler)
+        return false;
+    return addProgressive(
+        std::move(definition),
+        [handler = std::move(handler)](const auto &args, const auto *cancel, auto *) {
+            return handler(args, cancel);
+        },
+        std::move(validator), std::move(label));
+}
+
+bool Registry::addProgressive(Definition definition, ProgressHandler handler,
+                              ArgumentValidator validator, ActivityLabel label) {
     static const std::regex identifier("[a-z][a-z0-9_]*");
     if (!handler || !validator || !std::regex_match(definition.category, identifier) ||
         !std::regex_match(definition.name, identifier) || definition.description.empty() ||
@@ -77,10 +89,28 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
             } catch (...) {
             }
         }
+
+        struct Sink final : ActivitySink {
+            ActivityObserver *observer;
+            const ActivityStart &event;
+
+            Sink(ActivityObserver *value, const ActivityStart &start)
+                : observer(value), event(start) {}
+
+            void update(const ActivityDetail &detail) override {
+                if (observer) {
+                    try {
+                        observer->updated(event, detail);
+                    } catch (...) {
+                    }
+                }
+            }
+        } sink(observer, event);
+
         Result result{call.id, Status::Failure, "handler failed"};
         const auto start = std::chrono::steady_clock::now();
         try {
-            auto outcome = entry->handler(call.arguments, cancellation);
+            auto outcome = entry->handler(call.arguments, cancellation, observer ? &sink : nullptr);
             result.duration = std::chrono::steady_clock::now() - start;
             result.status = outcome.status;
             result.output = std::move(outcome.output);

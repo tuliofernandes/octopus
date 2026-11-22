@@ -55,12 +55,14 @@ struct Result {
 };
 
 using Handler = std::function<Outcome(const nlohmann::json &, const core::CancellationToken *)>;
+using ProgressHandler =
+    std::function<Outcome(const nlohmann::json &, const core::CancellationToken *, ActivitySink *)>;
 /* Returns an empty string for valid arguments or a diagnostic otherwise. */
 using ArgumentValidator = std::function<std::string(const nlohmann::json &)>;
 
 struct Entry {
     Definition definition;
-    Handler handler;
+    ProgressHandler handler;
     ArgumentValidator validator;
     ActivityLabel label;
 };
@@ -69,6 +71,8 @@ class Registry {
   public:
     bool add(Definition definition, Handler handler, ArgumentValidator validator,
              ActivityLabel label = {});
+    bool addProgressive(Definition definition, ProgressHandler handler, ArgumentValidator validator,
+                        ActivityLabel label = {});
     const Entry *find(const std::string &identity) const;
     std::vector<Definition> definitions() const;
 

@@ -380,3 +380,42 @@ TEST_CASE("os.exec cancellation terminates descendants in its process group") {
     CHECK(waitpid(direct, &status, WNOHANG) == -1);
     CHECK(errno == ECHILD);
 }
+
+TEST_CASE("os.exec emits live output before cancellation") {
+    Registry registry;
+    loadTools(registry, TOOL_RESOURCE_ROOT);
+    AllowAllSecurityPolicy policy;
+
+    struct Token : octopus::core::CancellationToken {
+        bool requested = false;
+
+        bool isCancellationRequested() const noexcept override { return requested; }
+    } token;
+
+    struct Observer : ActivityObserver {
+        Token &token;
+        bool got_output = false;
+
+        explicit Observer(Token &value) : token(value) {}
+
+        void started(const ActivityStart &) override {}
+
+        void updated(const ActivityStart &event, const ActivityDetail &detail) override {
+            CHECK(event.call_id == "live");
+            if (detail.stream == "stdout" && !detail.text.empty()) {
+                got_output = true;
+                token.requested = true;
+            }
+        }
+
+        void finished(const ActivityStart &, const Result &) override {}
+    } observer(token);
+
+    auto result =
+        Executor(registry, policy)
+            .execute({"live", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"wait"}}}},
+                     &token, &observer);
+    CHECK(observer.got_output);
+    CHECK(result.status == Status::Cancelled);
+    CHECK_FALSE(result.output.at("stdout").get<std::string>().empty());
+}

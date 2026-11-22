@@ -42,6 +42,10 @@ class ToolActivity final : public tool::ActivityObserver {
         renderer_.updateActivity(event.descriptor.action + " " + event.descriptor.target);
     }
 
+    void updated(const tool::ActivityStart &, const tool::ActivityDetail &detail) override {
+        renderer_.updateActivityDetail(detail.stream, detail.text);
+    }
+
     void finished(const tool::ActivityStart &, const tool::Result &result) override {
         std::string text = result.status == tool::Status::Success     ? "Done"
                            : result.status == tool::Status::Cancelled ? "Cancelled"

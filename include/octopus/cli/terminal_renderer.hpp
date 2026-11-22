@@ -121,6 +121,7 @@ class TranscriptRenderer final {
     void startSpinner();
     void updateActivity(std::string_view label);
     void finishActivity(std::string_view label, bool error);
+    void updateActivityDetail(std::string_view stream, std::string_view text);
     void stopSpinner() noexcept;
     void clearActivity() noexcept;
     void renderAssistant(std::string_view markdown);
@@ -143,6 +144,12 @@ class TranscriptRenderer final {
     bool spinner_stop_requested_ = false;
     bool activity_visible_ = false;
     std::string activity_label_;
+    std::mutex detail_mutex_;
+    std::string detail_tail_;
+    std::size_t detail_rows_ = 0;
+    std::optional<std::size_t> detail_width_;
+    bool detail_disabled_ = false;
+    bool activity_error_ = false;
 };
 
 } /* namespace octopus */

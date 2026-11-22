@@ -57,6 +57,11 @@ void TranscriptRenderer::startSpinner() {
         std::lock_guard<std::mutex> lock(output_mutex_);
         spinner_stop_requested_ = false;
         activity_label_.clear();
+        detail_disabled_ = false;
+        {
+            std::lock_guard<std::mutex> detail_lock(detail_mutex_);
+            detail_tail_.clear();
+        }
         writeActivityLocked(capabilities_.utf8 ? "\xE2\xA0\x8B" : "|", false);
     }
     try {
@@ -80,6 +85,35 @@ void TranscriptRenderer::updateActivity(std::string_view label) {
     writeActivityLocked((capabilities_.utf8 ? "\xE2\xA0\x8B " : "| ") + activity_label_, false);
 }
 
+void TranscriptRenderer::updateActivityDetail(std::string_view stream, std::string_view text) {
+    std::unique_lock<std::mutex> lock(detail_mutex_, std::try_to_lock);
+    if (!lock.owns_lock())
+        return;
+    constexpr std::size_t limit = 2048;
+    if (text.size() > limit)
+        text.remove_prefix(text.size() - limit);
+    auto content = sanitizeTerminalText(text);
+    const auto prefix = sanitizeTerminalText(stream) + ": ";
+    std::size_t pos = 0;
+    while (pos < content.size()) {
+        auto end = content.find('\n', pos);
+        detail_tail_ +=
+            "\n" + prefix + content.substr(pos, end == std::string::npos ? end : end - pos);
+        if (end == std::string::npos)
+            break;
+        pos = end + 1;
+    }
+    if (detail_tail_.size() > limit)
+        detail_tail_.erase(0, detail_tail_.size() - limit);
+    std::size_t lines = 0;
+    for (std::size_t i = detail_tail_.size(); i > 0; --i) {
+        if (detail_tail_[i - 1] == '\n' && ++lines == 3) {
+            detail_tail_.erase(0, i - 1);
+            break;
+        }
+    }
+}
+
 void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     auto text = sanitizeTerminalText(label);
     for (char &byte : text)
@@ -89,9 +123,13 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     if (spinner_stop_requested_ || !activity_visible_)
         return;
     activity_label_.clear();
-    if (error && capabilities_.color)
-        text = "\x1b[31m" + text;
+    activity_error_ = error;
     writeActivityLocked(text, true);
+    activity_error_ = false;
+    {
+        std::lock_guard<std::mutex> detail_lock(detail_mutex_);
+        detail_tail_.clear();
+    }
 }
 
 void TranscriptRenderer::stopSpinner() noexcept {
@@ -170,28 +208,87 @@ void TranscriptRenderer::writeActivityLocked(std::string_view text, bool permane
     }
     const std::optional<std::size_t> width = currentWidth();
     if (!width.has_value() || *width < 4) {
+        if (detail_rows_) {
+            out_ << '\n';
+            out_.flush();
+            detail_rows_ = 0;
+            detail_disabled_ = true;
+            activity_visible_ = false;
+        }
         return;
     }
 
-    std::string displayed(text);
-    if (cli_detail::textCellWidth(displayed) >= *width) {
-        const std::size_t retained = *width > 4 ? *width - 4 : 0;
-        std::size_t offset = 0, cells = 0;
-        while (offset < displayed.size()) {
-            auto decoded = cli_detail::decodeCodePoint(displayed, offset);
-            const auto count = cli_detail::terminalCellWidth(decoded.value);
-            if (cells + count > retained)
-                break;
-            cells += count;
-            offset += decoded.bytes;
+    auto clip = [&](std::string displayed) {
+        if (cli_detail::textCellWidth(displayed) >= *width) {
+            const std::size_t retained = *width > 4 ? *width - 4 : 0;
+            std::size_t offset = 0, cells = 0;
+            while (offset < displayed.size()) {
+                auto decoded = cli_detail::decodeCodePoint(displayed, offset);
+                const auto count = cli_detail::terminalCellWidth(decoded.value);
+                if (cells + count > retained)
+                    break;
+                cells += count;
+                offset += decoded.bytes;
+            }
+            displayed.resize(offset);
+            displayed += "...";
         }
-        displayed.resize(offset);
-        displayed += "...";
+        return displayed;
+    };
+
+    std::string output;
+    if (detail_rows_ && detail_width_ != width) {
+        /* Reflow may have changed physical rows; do not move the cursor upward. */
+        output += "\n";
+        detail_rows_ = 0;
+        detail_disabled_ = true;
     }
-    std::string output = "\r\x1b[2K" + displayed + "\x1b[0m";
-    if (permanent) {
+    if (detail_rows_) {
+        for (std::size_t i = 0; i < detail_rows_; ++i)
+            output += "\r\x1b[2K\x1b[1A";
+    }
+    output += "\r\x1b[2K";
+    if (capabilities_.sgr_attributes && (spinner_thread_.joinable() || activity_error_))
+        output += activity_error_ && capabilities_.color ? "\x1b[31m" : "\x1b[2m";
+    output += clip(std::string(text)) + "\x1b[0m";
+    detail_rows_ = 0;
+    if (!permanent && !detail_disabled_ && *width >= 20) {
+        std::string tail;
+        {
+            std::unique_lock<std::mutex> lock(detail_mutex_, std::try_to_lock);
+            if (lock.owns_lock())
+                tail = detail_tail_;
+        }
+        if (!tail.empty()) {
+            std::vector<std::string> lines;
+            std::size_t pos = 0;
+            while (pos < tail.size()) {
+                auto end = tail.find('\n', pos);
+                auto line = tail.substr(pos, end == std::string::npos ? end : end - pos);
+                for (char &byte : line)
+                    if (byte == '\t' || byte == '\r')
+                        byte = ' ';
+                if (!line.empty())
+                    lines.push_back(std::move(line));
+                if (end == std::string::npos)
+                    break;
+                pos = end + 1;
+            }
+            if (lines.size() > 2)
+                lines.erase(lines.begin(), lines.end() - 2);
+            output += "\n\r\x1b[2K--- output ---";
+            ++detail_rows_;
+            for (const auto &line : lines) {
+                output += "\n\r\x1b[2K" + clip(line);
+                ++detail_rows_;
+            }
+            output += "\n\r\x1b[2K--------------";
+            ++detail_rows_;
+            detail_width_ = width;
+        }
+    }
+    if (permanent)
         output.push_back('\n');
-    }
     out_.write(output.data(), static_cast<std::streamsize>(output.size()));
     out_.flush();
     activity_visible_ = !permanent;
@@ -202,7 +299,15 @@ void TranscriptRenderer::clearActivityLocked() noexcept {
         return;
     }
     try {
-        constexpr std::string_view clear = "\r\x1b[2K\x1b[0m";
+        std::string clear;
+        if (detail_rows_ && currentWidth() == detail_width_) {
+            for (std::size_t i = 0; i < detail_rows_; ++i)
+                clear += "\r\x1b[2K\x1b[1A";
+        } else if (detail_rows_) {
+            clear += "\n";
+        }
+        detail_rows_ = 0;
+        clear += "\r\x1b[2K\x1b[0m";
         out_.write(clear.data(), static_cast<std::streamsize>(clear.size()));
         out_.flush();
     } catch (...) {

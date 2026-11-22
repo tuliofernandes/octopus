@@ -46,10 +46,10 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
         auto validate = module->validate;
         auto execute = module->execute;
         auto label = module->label;
-        if (!registry.add(
+        if (!registry.addProgressive(
                 std::move(definition),
-                [library, execute](const auto &args, const auto *cancel) {
-                    return execute(args, cancel);
+                [library, execute](const auto &args, const auto *cancel, auto *sink) {
+                    return execute(args, cancel, sink);
                 },
                 [library, validate](const auto &args) { return validate(args); },
                 label ? ActivityLabel([library, label](const auto &args) { return label(args); })
