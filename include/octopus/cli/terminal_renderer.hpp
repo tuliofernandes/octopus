@@ -67,6 +67,7 @@ TerminalRgb deriveResponseBackground(TerminalRgb background) noexcept;
 
 std::string sanitizeTerminalText(std::string_view text);
 std::string formatElapsed(std::chrono::steady_clock::duration elapsed);
+std::string formatToolDuration(std::chrono::steady_clock::duration elapsed);
 
 struct TerminalTextStyle {
     bool bold = false;

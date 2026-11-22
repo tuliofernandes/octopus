@@ -24,6 +24,20 @@ void ensureTranscriptEnding(std::string &output) {
 
 } /* namespace */
 
+std::string formatToolDuration(std::chrono::steady_clock::duration elapsed) {
+    const auto milliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    if (elapsed <= std::chrono::seconds{1})
+        return std::to_string(milliseconds) + "ms";
+    auto seconds = milliseconds / 1000;
+    auto tenths = (milliseconds % 1000 + 50) / 100;
+    if (tenths == 10) {
+        ++seconds;
+        tenths = 0;
+    }
+    return std::to_string(seconds) + "." + std::to_string(tenths) + "s";
+}
+
 TranscriptRenderer::TranscriptRenderer(std::ostream &out, TerminalCapabilities capabilities,
                                        WidthQuery width_query,
                                        std::chrono::milliseconds spinner_interval)

@@ -908,3 +908,25 @@ TEST_CASE("terminal color query preserves already pending user input", "[termina
     REQUIRE(count == static_cast<ssize_t>(input.size()));
     CHECK(std::string_view(bytes.data(), static_cast<std::size_t>(count)) == input);
 }
+
+TEST_CASE("tool durations switch to decimal seconds only above one second") {
+    using namespace std::chrono_literals;
+    CHECK(octopus::formatToolDuration(0ms) == "0ms");
+    CHECK(octopus::formatToolDuration(999ms) == "999ms");
+    CHECK(octopus::formatToolDuration(1000ms) == "1000ms");
+    CHECK(octopus::formatToolDuration(1000ms + 100us) == "1.0s");
+    CHECK(octopus::formatToolDuration(1049ms + 900us) == "1.0s");
+    CHECK(octopus::formatToolDuration(1050ms) == "1.1s");
+    CHECK(octopus::formatToolDuration(1234ms) == "1.2s");
+    CHECK(octopus::formatToolDuration(1999ms) == "2.0s");
+    CHECK(octopus::formatToolDuration(12500ms) == "12.5s");
+
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, true, false, 80};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.startSpinner();
+    renderer.updateActivity("Running command");
+    renderer.finishActivity(octopus::formatToolDuration(1234ms) + ", error.", true);
+    renderer.stopSpinner();
+    CHECK(out.str().find("\x1b[31m* Running command     1.2s, error.\x1b[0m") != std::string::npos);
+}

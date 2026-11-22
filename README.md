@@ -272,8 +272,9 @@ duration, including handler failures and cancellation. Rejections before
 handler entry have no duration. Optional synchronous activity observers receive
 correlated start, detail and end events; their exceptions and descriptor errors
 cannot change operational results. The CLI immediately shows a muted bullet,
-action and target, then appends elapsed time when execution finishes. Failures
-show the complete command in red when color is supported and end with the
+action and target, then appends elapsed time when execution finishes. Times up
+to 1000 ms use integer milliseconds; longer times use seconds with one decimal.
+Failures show the complete command in red when color is supported and end with the
 elapsed time and `error.`; cancellation remains explicit. The `os.exec` preview
 shows literal argument text without added quotes (`<empty>` denotes an empty
 argument); this display does not change argv. Long actions wrap to the terminal

@@ -53,10 +53,7 @@ class ToolActivity final : public tool::ActivityObserver {
         if (result.status == tool::Status::Cancelled)
             text = "Cancelled ";
         if (result.duration)
-            text += std::to_string(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(*result.duration)
-                            .count()) +
-                    "ms";
+            text += formatToolDuration(*result.duration);
         text += failed ? (text.empty() ? "error." : ", error.") : ".";
         renderer_.finishActivity(text, failed);
     }
