@@ -1,0 +1,37 @@
+set(policy "${CMAKE_CURRENT_LIST_DIR}/../../cmake/InferenceBackends.cmake")
+if(NOT EXISTS "${policy}")
+    message(FATAL_ERROR "Inference backend policy is missing")
+endif()
+
+include("${policy}")
+if(NOT GGML_VULKAN)
+    message(FATAL_ERROR "Vulkan must be enabled by default")
+endif()
+
+set(probe "${CMAKE_CURRENT_BINARY_DIR}/inference-backends-probe.cmake")
+file(WRITE "${probe}" "include(\"${policy}\")\nif(NOT GGML_CPU)\nmessage(FATAL_ERROR \"CPU support must be enabled\")\nendif()\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${probe}" RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Default Vulkan backend configuration failed")
+endif()
+
+foreach(backend HIP CUDA METAL MUSA SYCL OPENCL WEBGPU RPC ZDNN VIRTGPU VIRTGPU_BACKEND OPENVINO HEXAGON ZENDNN ACCELERATE BLAS BACKEND_DL)
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DGGML_${backend}=ON" -P "${probe}"
+        RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(result EQUAL 0 OR NOT "${output}${error}" MATCHES "GGML_${backend}")
+        message(FATAL_ERROR "Unsupported backend GGML_${backend} was not rejected with a diagnostic")
+    endif()
+endforeach()
+foreach(backend CUDA METAL RPC SYCL CUBLAS)
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DLLAMA_${backend}=ON" -P "${probe}"
+        RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(result EQUAL 0 OR NOT "${output}${error}" MATCHES "LLAMA_${backend}")
+        message(FATAL_ERROR "Legacy backend LLAMA_${backend} was not rejected with a diagnostic")
+    endif()
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -DGGML_VULKAN=OFF -P "${probe}"
+    RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Explicit CPU-only development configuration failed")
+endif()
+file(REMOVE "${probe}")

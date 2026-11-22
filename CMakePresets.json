@@ -52,20 +52,6 @@
             }
         },
         {
-            "name": "local-amd-hip-debug",
-            "displayName": "Local AMD HIP Debug",
-            "description": "Debug build with llama.cpp HIP backend enabled for local ROCm/HIP development.",
-            "inherits": [
-                "ninja"
-            ],
-            "binaryDir": "${sourceDir}/build/local-amd-hip-debug",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug",
-                "GGML_HIP": "ON",
-                "CMAKE_HIP_FLAGS_DEBUG": "-g -O2"
-            }
-        },
-        {
             "name": "ci-ninja-release",
             "displayName": "Ninja Release",
             "inherits": [

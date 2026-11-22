@@ -12,7 +12,7 @@ and response contracts.
 | Approved source | `unsloth/Qwen3.5-4B-GGUF` at `720bb031aae5488eae5d6a78768e6d826662b2ae` |
 | Artifact identity | 2,740,937,888 bytes; SHA-256 `00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4` |
 | Default | Yes |
-| Verified runtime | Linux CPU for short requests; AMD HIP/RDNA3 including long-context probes |
+| Verified runtime | Linux CPU for short requests; AMD Vulkan/RADV for a prompt and POSIX tool call; historical HIP/RDNA3 including long-context probes |
 
 ## Template contract
 
@@ -65,5 +65,5 @@ there are no public flags for them. The frozen CPU long-context promotion gate f
 - Exact-template probe: `octopus_model_template_probe`
 - Model-backed completion probe: `octopus_model_completion_probe qwen35 ...`
 - Recheck artifact/template identity, role folding, empty-metadata failure,
-  marker leakage, cancellation, CPU/HIP behavior, and promotion gates after
+  marker leakage, cancellation, CPU/Vulkan behavior, and promotion gates after
   relevant changes.

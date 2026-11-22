@@ -87,6 +87,8 @@ if(CLANG_FORMAT_EXE)
                 COMMENT "Checking Octopus C++ formatting")
 endif()
 
+include(cmake/InferenceBackends.cmake)
+
 # find Catch2 - if configured Conan2 will be used as dependency provider
 find_package(Catch2 REQUIRED)
 find_package(md4c REQUIRED CONFIG)
@@ -196,6 +198,11 @@ target_compile_options(octo PRIVATE -Wall -Wextra -Wpedantic -Werror)
 include(CTest)
 
 
+
+if(BUILD_TESTING)
+        add_test(NAME inference-backend-policy
+                COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake/inference_backends_test.cmake)
+endif()
 
 if(Catch2_FOUND AND BUILD_TESTING)
         add_subdirectory(test)

@@ -61,19 +61,26 @@ sudo pacman -S --needed base-devel cmake ninja git python clang
 sudo zypper install gcc gcc-c++ cmake ninja git python3 python3-pip clang-tools
 ```
 
-### AMD ROCm/HIP build
+### Vulkan build and runtime
 
-The `local-amd-hip-debug` preset additionally requires the HIP compiler and
-HIP/BLAS development libraries. On Fedora, install the packages used by the
-verified local build with:
+All presets build Vulkan as the sole inference accelerator, with CPU support
+for host operations and fallback. Building requires Vulkan development headers,
+SPIR-V headers and `glslc` (shaderc), in addition to the prerequisites above.
+On Debian/Ubuntu, install `libvulkan-dev spirv-headers glslc`; on Fedora, install
+`vulkan-loader-devel vulkan-headers spirv-headers glslc`. Use the equivalent
+Vulkan SDK packages on other platforms.
 
-```bash
-sudo dnf install hipcc rocm-hip rocm-hip-devel hipblas-devel rocblas-devel
-```
+The pinned llama.cpp compiles shaders to embedded SPIR-V during the build.
+Running Octopus needs the Vulkan Loader (`libvulkan1` on Debian/Ubuntu,
+`vulkan-loader` on Fedora) and an appropriate Vulkan driver, such as Mesa RADV
+for AMD. Shader compilers and development headers are build dependencies only.
+Other C++ and application dependencies still apply. Linux is the verified
+platform; BSD/macOS build and hardware validation remain open.
 
-ROCm packaging and supported GPU/distribution combinations differ across
-distributions. For non-Fedora systems, install the equivalent HIP SDK and
-development libraries from your distribution or AMD before using that preset.
+Use a fresh build directory when migrating from the previous backend; the
+removed HIP preset and ROCm compiler environment variables are no longer used.
+Other acceleration backends are rejected at configure time. For model-free
+CPU-only development builds, explicitly configure with `-DGGML_VULKAN=OFF`.
 
 The setup below installs the pinned Conan 2 release in a project-local
 `.venv`. Catch2 3.7.1, nlohmann_json 3.11.3, and the MIT-licensed MD4C 0.5.2 parser are then resolved
@@ -82,7 +89,8 @@ at the revision pinned in `CMakeLists.txt`.
 
 ## Models
 
-Qwen3.5 is the default model, verified on the local AMD HIP configuration.
+Qwen3.5 is the default model, verified on the local AMD Vulkan configuration
+(RX 7800 XT via Mesa RADV).
 CPU short requests are operational; the CPU long-context promotion gate exceeded
 its time limit. See the [Qwen3.5 notes](src/models/alibaba/qwen3_5/README.md)
 for template, capability, and verification details.
@@ -101,7 +109,7 @@ The file is 2,740,937,888 bytes. Its base model license is Apache-2.0. Model
 weights remain separately licensed local artifacts and are ignored by Git; do
 not package or commit them.
 
-On the verified host, Qwen's short HIP requests used about 2.9 GiB peak RSS and
+In historical HIP verification on this host, Qwen's short requests used about 2.9 GiB peak RSS and
 about 3.0 GiB additional RX 7800 XT VRAM; CPU fallback used about 4.0 GiB peak
 RSS and was much slower. Leave headroom beyond these measurements. No projector
 is needed for this text-only phase.
@@ -205,9 +213,9 @@ If `clang-format` is installed when CMake configures the project:
 cmake --build ./build --target format-check
 ```
 
-Local AMD HIP and Vulkan development presets are available in
-`CMakePresets.json`. They are build-time configurations, not user-facing
-runtime backend selection.
+The optional `local-amd-vulkan-debug` development preset is available in
+`CMakePresets.json`. It is a build-time configuration, not a user-facing
+runtime backend selector.
 
 ## Tools
 
@@ -348,7 +356,7 @@ cmake --build build --target octopus_tool_call_probe
 The default probe checks two hello calls and a normal turn. The `os.exec` mode
 requests a `printf` command, checks actual structured stdout/exit status and its
 presence in the continuation prompt, then checks the final answer. Use the
-corresponding build directory for the local AMD HIP backend.
+corresponding build directory for the local Vulkan preset.
 
 The `uptime` probe uses the natural-language question “Há quanto tempo meu PC tá
 ligado?” with the CLI token budget, prints calls/results even on failure, and
@@ -363,9 +371,9 @@ stderr for each generation and tool result, including rejected arguments and
 launch errors:
 
 ```bash
-OCTOPUS_DEBUG_TOOLS=1 ./build/local-amd-hip-debug/octo
+OCTOPUS_DEBUG_TOOLS=1 ./build/local-amd-vulkan-debug/octo
 # Optionally keep the diagnostic stream separate:
-OCTOPUS_DEBUG_TOOLS=1 ./build/local-amd-hip-debug/octo 2>debug-tools.log
+OCTOPUS_DEBUG_TOOLS=1 ./build/local-amd-vulkan-debug/octo 2>debug-tools.log
 ```
 
 Tool records (`event: tool_result`) include `call_id`, `tool`, `arguments`,
