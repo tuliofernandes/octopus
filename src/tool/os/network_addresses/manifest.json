@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "category": "os",
+  "name": "network_addresses",
+  "description": "List active non-loopback local IPv4 and IPv6 interface addresses. An empty list means no such address was found; link-local scope is marked separately.",
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "permissions": []
+}

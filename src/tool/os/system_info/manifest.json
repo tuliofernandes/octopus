@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "category": "os",
+  "name": "system_info",
+  "description": "Read the local operating system distribution and kernel details. Distribution comes from os-release and can be null when unavailable; kernel release is not the distribution version.",
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "permissions": []
+}

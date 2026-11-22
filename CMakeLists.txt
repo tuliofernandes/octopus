@@ -23,6 +23,15 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/os/exec/process_posix.cpp
         tests/tools/os/exec/exec_test.cpp
         tests/tools/os/exec/process_fixture.cpp
+        src/tool/os/system_info/main.cpp
+        src/tool/os/network_addresses/main.cpp
+        src/tool/os/network_addresses/address.hpp
+        src/tool/os/processes/main.cpp
+        src/tool/os/processes/linux.cpp
+        src/tool/os/processes/linux.hpp
+        tests/tools/os/system_info/system_info_test.cpp
+        tests/tools/os/network_addresses/network_addresses_test.cpp
+        tests/tools/os/processes/processes_test.cpp
         include/octopus/tool/tool.hpp
         src/tool/schema.hpp
         src/tool/schema.cpp
@@ -137,6 +146,17 @@ target_link_libraries(octopus_tool_os_exec PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(octopus_tool_os_exec PROPERTIES PREFIX "" OUTPUT_NAME "tool" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/share/octopus/tools/os/exec")
 install(TARGETS octopus_tool_os_exec LIBRARY DESTINATION share/octopus/tools/os/exec)
 
+foreach(tool_name IN ITEMS system_info network_addresses processes)
+        add_library(octopus_tool_os_${tool_name} MODULE src/tool/os/${tool_name}/main.cpp)
+        target_include_directories(octopus_tool_os_${tool_name} PRIVATE include)
+        target_compile_features(octopus_tool_os_${tool_name} PRIVATE cxx_std_17)
+        target_compile_options(octopus_tool_os_${tool_name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_link_libraries(octopus_tool_os_${tool_name} PRIVATE nlohmann_json::nlohmann_json)
+        set_target_properties(octopus_tool_os_${tool_name} PROPERTIES PREFIX "" OUTPUT_NAME "tool" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/share/octopus/tools/os/${tool_name}")
+        install(TARGETS octopus_tool_os_${tool_name} LIBRARY DESTINATION share/octopus/tools/os/${tool_name})
+endforeach()
+target_sources(octopus_tool_os_processes PRIVATE src/tool/os/processes/linux.cpp)
+
 add_library(octopus_llm STATIC
         src/llm/completion.cpp
         src/llm/runtime.cpp)
@@ -182,7 +202,8 @@ target_link_libraries(octopus_inference_llama_cpp PUBLIC octopus_llm PRIVATE lla
 target_compile_options(octopus_inference_llama_cpp PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 add_executable(octo apps/octo/main.cpp apps/octo/chat_session.cpp)
-add_dependencies(octo octopus_tool_hello_world octopus_tool_os_exec)
+add_dependencies(octo octopus_tool_hello_world octopus_tool_os_exec
+        octopus_tool_os_system_info octopus_tool_os_network_addresses octopus_tool_os_processes)
 target_include_directories(octo PRIVATE include src)
 target_compile_features(octo PUBLIC cxx_std_17)
 target_link_libraries(octo PRIVATE

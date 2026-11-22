@@ -325,6 +325,16 @@ existing failure behavior. Tool result serialization replaces invalid UTF-8 in
 output with the replacement character; valid results are preserved. Native
 modules run in-process and are not isolated from crashes.
 
+Built-in read-only tools expose common local facts without constructing shell
+commands: `os.system_info` returns distribution metadata separately from kernel
+information; `os.network_addresses` lists active non-loopback addresses and
+marks link-local scope; `os.processes` accepts `sort_by` (`memory` or `cpu`) and
+`limit` (1–100). Process CPU is the lifetime average for one core, and memory is
+resident memory as a percentage of total RAM. The process provider uses Linux
+procfs; other platforms return an explicit failure. Empty address results do
+not imply a network address, and `incomplete` process results signal omitted
+entries. `os.exec` remains available for general literal-argv commands.
+
 Tool sources and manifests live under `src/tool/<category>/<name>/`, alongside
 the tool infrastructure files in `src/tool/`. Deterministic fixtures live under
 `tests/tools/<category>/<name>/`. CMake builds/installs each module next to its

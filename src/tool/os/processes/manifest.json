@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "category": "os",
+  "name": "processes",
+  "description": "List local processes ranked by memory or CPU. Memory is resident memory as a percent of total RAM; CPU is lifetime average percent of one core, not an instantaneous sample. Linux procfs only; incomplete indicates omitted processes.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "sort_by": {
+        "type": "string",
+        "enum": [
+          "memory",
+          "cpu"
+        ],
+        "description": "Metric to rank by: memory or lifetime-average CPU."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "description": "Maximum process rows, from 1 to 100."
+      }
+    },
+    "required": [
+      "sort_by",
+      "limit"
+    ],
+    "additionalProperties": false,
+    "examples": [
+      {
+        "sort_by": "memory",
+        "limit": 10
+      }
+    ]
+  },
+  "permissions": []
+}
