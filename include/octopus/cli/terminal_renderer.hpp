@@ -132,6 +132,7 @@ class TranscriptRenderer final {
     void writeActivity(std::string_view text, bool permanent);
     void writeActivityLocked(std::string_view text, bool permanent);
     void clearActivityLocked() noexcept;
+    void removeSpinnerSeparatorLocked() noexcept;
     void runSpinner() noexcept;
 
     std::ostream &out_;
@@ -143,6 +144,9 @@ class TranscriptRenderer final {
     std::thread spinner_thread_;
     bool spinner_stop_requested_ = false;
     bool activity_visible_ = false;
+    bool spinner_separator_visible_ = false;
+    bool tool_completed_ = false;
+    std::optional<std::size_t> spinner_separator_width_;
     std::string activity_label_;
     std::mutex detail_mutex_;
     std::string detail_tail_;

@@ -218,8 +218,8 @@ TEST_CASE("CLI chat clears its spinner before one highlighted Markdown response"
         octopus::runCliChat(options, harness.runtime, in, out, err, std::move(presentation));
 
     CHECK(result.exit_code == 0);
-    CHECK(out.str() == "> \r\x1b[2K\xE2\xA0\x8B\x1b[0m"
-                       "\r\x1b[2K\x1b[0m\n"
+    CHECK(out.str() == "> \n\r\x1b[2K\xE2\xA0\x8B\x1b[0m"
+                       "\r\x1b[2K\x1b[0m\r\x1b[1A\n"
                        "\x1b[48;2;16;24;32m"
                        "\x1b[1;36;48;2;16;24;32mFinal answer\x1b[0m"
                        "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n\n> ");
@@ -319,7 +319,7 @@ TEST_CASE("CLI chat clears interactive activity before backend diagnostics", "[c
         octopus::runCliChat(options, harness.runtime, in, out, err, std::move(presentation));
 
     CHECK(result.exit_code == 1);
-    CHECK(out.str() == "> \r\x1b[2K\xE2\xA0\x8B\x1b[0m\r\x1b[2K\x1b[0m");
+    CHECK(out.str() == "> \n\r\x1b[2K\xE2\xA0\x8B\x1b[0m\r\x1b[2K\x1b[0m\r\x1b[1A");
     CHECK(out.str().find("Thought for") == std::string::npos);
     CHECK(err.str() == "model failed\n");
 }

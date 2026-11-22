@@ -604,6 +604,8 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
     CHECK(screen.find("Running /bin/sh -c exit 2") != std::string::npos);
     CHECK(screen.find("ms, error.done") != std::string::npos);
     CHECK(output.str().find("\x1b[31m* Running /bin/sh") != std::string::npos);
+    const auto rows = visibleTranscript(output.str(), "\n");
+    CHECK(rows.find("ms.\n* Running /bin/sh -c exit 2") != std::string::npos);
 }
 
 TEST_CASE("cancelled tool activity keeps its command and cancellation status") {
@@ -724,4 +726,131 @@ TEST_CASE("chat flushes the command preview before a running process finishes") 
     CHECK(started_rows.find("\n* Running /bin/sh -c sleep 2") != std::string::npos);
     CHECK(final_rows.find("\n* Running /bin/sh -c sleep 2     ") != std::string::npos);
     CHECK(final_rows.find("ms.\n") != std::string::npos);
+}
+
+TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
+    Compiler compiler;
+
+    class RoundParser : public octopus::llm::AssistantResponseParser {
+      public:
+        octopus::llm::ParseResult
+        parse(const octopus::llm::RawCompletion &completion) const override {
+            if (completion.text == "first" || completion.text == "second")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"", "os.exec", {{"program", "/bin/echo"}, {"args", {completion.text}}}}}});
+            return octopus::llm::ParseResult::success({completion.text});
+        }
+    } parser;
+
+    class GatedBackend : public octopus::llm::InferenceBackend {
+      public:
+        std::mutex mutex;
+        std::condition_variable changed;
+        int entered = 0, released = 0, calls = 0;
+
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            const int call = calls++;
+            if (call < 2) {
+                std::unique_lock<std::mutex> lock(mutex);
+                entered = call + 1;
+                changed.notify_all();
+                changed.wait_for(lock, std::chrono::seconds{4},
+                                 [&] { return released >= call + 1; });
+            }
+            return octopus::llm::InferenceResult::success(
+                {call == 0   ? "first"
+                 : call == 1 ? "second"
+                             : "done",
+                 octopus::llm::FinishReason::EndOfGeneration, 0});
+        }
+    } backend;
+
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    octopus::tool::loadTools(registry, TOOL_RESOURCE_ROOT);
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    octopus::ChatPresentation presentation;
+    presentation.capabilities = {true, true, true, false, false, false, 80};
+
+    struct Buffer : std::streambuf {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::string bytes;
+
+        std::streamsize xsputn(const char *data, std::streamsize size) override {
+            std::lock_guard<std::mutex> lock(mutex);
+            bytes.append(data, static_cast<std::size_t>(size));
+            return size;
+        }
+
+        int_type overflow(int_type c) override {
+            if (!traits_type::eq_int_type(c, traits_type::eof())) {
+                std::lock_guard<std::mutex> lock(mutex);
+                bytes.push_back(traits_type::to_char_type(c));
+            }
+            return c;
+        }
+
+        int sync() override {
+            std::lock_guard<std::mutex> lock(mutex);
+            changed.notify_all();
+            return 0;
+        }
+    } buffer;
+
+    std::ostream output(&buffer);
+    std::istringstream input("call\n");
+    std::ostringstream errors;
+    std::thread worker(
+        [&] { octopus::runCliChat({}, llm, input, output, errors, presentation, &chat); });
+    auto waitRound = [&](int round) {
+        std::unique_lock<std::mutex> lock(backend.mutex);
+        return backend.changed.wait_for(lock, std::chrono::seconds{3},
+                                        [&] { return backend.entered >= round; });
+    };
+    auto releaseRound = [&](int round) {
+        std::lock_guard<std::mutex> lock(backend.mutex);
+        backend.released = round;
+        backend.changed.notify_all();
+    };
+    const bool first = waitRound(1);
+    std::string initial;
+    {
+        std::lock_guard<std::mutex> lock(buffer.mutex);
+        initial = visibleTranscript(buffer.bytes, "\n");
+    }
+    releaseRound(1);
+    const bool second = waitRound(2);
+    std::string between;
+    {
+        std::unique_lock<std::mutex> lock(buffer.mutex);
+        buffer.changed.wait_for(lock, std::chrono::seconds{2}, [&] {
+            const auto screen = visibleTranscript(buffer.bytes, "\n");
+            return screen.find("ms.\n\n|") != std::string::npos ||
+                   screen.find("ms.\n\n/") != std::string::npos ||
+                   screen.find("ms.\n\n-") != std::string::npos ||
+                   screen.find("ms.\n\n\\") != std::string::npos;
+        });
+        between = visibleTranscript(buffer.bytes, "\n");
+    }
+    releaseRound(2);
+    worker.join();
+    std::string final;
+    {
+        std::lock_guard<std::mutex> lock(buffer.mutex);
+        final = visibleTranscript(buffer.bytes, "\n");
+    }
+    CHECK(first);
+    CHECK(second);
+    CHECK(initial.find("\n|") != std::string::npos);
+    CHECK(between.find("ms.\n\n") != std::string::npos);
+    CHECK(final.find("ms.\n* Running /bin/echo second") != std::string::npos);
+    CHECK(final.find("ms.\n\ndone") != std::string::npos);
 }

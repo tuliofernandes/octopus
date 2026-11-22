@@ -287,7 +287,7 @@ TEST_CASE("animated spinner advances and disappears without a duration label",
     CHECK(buffer.text.find("Thought for") == std::string::npos);
     CHECK(buffer.text.find("\xE2\xA0\x8B") != std::string::npos);
     CHECK(buffer.text.find("\xE2\xA0\x99") != std::string::npos);
-    const std::string clear = "\r\x1b[2K\x1b[0m";
+    const std::string clear = "\r\x1b[2K\x1b[0m\r\x1b[1A";
     REQUIRE(buffer.text.size() >= clear.size());
     CHECK(buffer.text.compare(buffer.text.size() - clear.size(), clear.size(), clear) == 0);
 }

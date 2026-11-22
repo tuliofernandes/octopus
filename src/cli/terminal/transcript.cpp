@@ -57,6 +57,10 @@ void TranscriptRenderer::startSpinner() {
         std::lock_guard<std::mutex> lock(output_mutex_);
         spinner_stop_requested_ = false;
         activity_label_.clear();
+        tool_completed_ = false;
+        spinner_separator_visible_ = true;
+        spinner_separator_width_ = width;
+        out_.write("\n", 1);
         detail_disabled_ = false;
         {
             std::lock_guard<std::mutex> detail_lock(detail_mutex_);
@@ -70,6 +74,7 @@ void TranscriptRenderer::startSpinner() {
         std::lock_guard<std::mutex> lock(output_mutex_);
         spinner_stop_requested_ = true;
         clearActivityLocked();
+        removeSpinnerSeparatorLocked();
     }
 }
 
@@ -81,9 +86,13 @@ void TranscriptRenderer::updateActivity(std::string_view label) {
     std::lock_guard<std::mutex> lock(output_mutex_);
     if (spinner_stop_requested_)
         return;
-    if (activity_label_.empty() && activity_visible_) {
-        clearActivityLocked();
-        out_.put('\n');
+    if (activity_label_.empty()) {
+        if (activity_visible_)
+            clearActivityLocked();
+        if (tool_completed_)
+            removeSpinnerSeparatorLocked();
+        else
+            spinner_separator_visible_ = false;
     }
     activity_label_ = std::move(text);
     writeActivityLocked((capabilities_.utf8 ? "• " : "* ") + activity_label_, false);
@@ -163,6 +172,7 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     out_.write(output.data(), static_cast<std::streamsize>(output.size()));
     out_.flush();
     activity_label_.clear();
+    tool_completed_ = true;
     {
         std::lock_guard<std::mutex> detail_lock(detail_mutex_);
         detail_tail_.clear();
@@ -184,6 +194,7 @@ void TranscriptRenderer::stopSpinner() noexcept {
     }
     std::lock_guard<std::mutex> lock(output_mutex_);
     clearActivityLocked();
+    removeSpinnerSeparatorLocked();
 }
 
 void TranscriptRenderer::clearActivity() noexcept { stopSpinner(); }
@@ -352,6 +363,19 @@ void TranscriptRenderer::clearActivityLocked() noexcept {
     activity_visible_ = false;
 }
 
+void TranscriptRenderer::removeSpinnerSeparatorLocked() noexcept {
+    if (!spinner_separator_visible_)
+        return;
+    try {
+        if (currentWidth() == spinner_separator_width_) {
+            out_ << "\r\x1b[1A";
+            out_.flush();
+        }
+    } catch (...) {
+    }
+    spinner_separator_visible_ = false;
+}
+
 void TranscriptRenderer::runSpinner() noexcept {
     constexpr std::array<std::string_view, 8> kUtf8Frames{
         "\xE2\xA0\x8B", "\xE2\xA0\x99", "\xE2\xA0\xB9", "\xE2\xA0\xB8",
@@ -365,6 +389,14 @@ void TranscriptRenderer::runSpinner() noexcept {
             break;
         }
         try {
+            if (activity_label_.empty() && !spinner_separator_visible_) {
+                const auto width = currentWidth();
+                if (width && *width >= 4) {
+                    out_.write("\n", 1);
+                    spinner_separator_width_ = width;
+                    spinner_separator_visible_ = true;
+                }
+            }
             if (!activity_label_.empty()) {
                 writeActivityLocked((capabilities_.utf8 ? "• " : "* ") + activity_label_, false);
             } else if (capabilities_.utf8) {
