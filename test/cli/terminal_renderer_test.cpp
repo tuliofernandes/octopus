@@ -9,6 +9,7 @@
 #include <future>
 #include <optional>
 #include <ostream>
+#include <poll.h>
 #include <sstream>
 #include <stdlib.h>
 #include <streambuf>
@@ -736,6 +737,7 @@ TEST_CASE("tool activity uses the response background for live details and compl
     octopus::TerminalCapabilities caps{true, true, true, true, true, false, 60};
     caps.truecolor = true;
     caps.response_background = octopus::TerminalRgb{16, 24, 32};
+    caps.terminal_foreground = octopus::TerminalRgb{220, 180, 140};
     octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::milliseconds{10});
     renderer.startSpinner();
     renderer.updateActivity("Running command");
@@ -745,9 +747,12 @@ TEST_CASE("tool activity uses the response background for live details and compl
     renderer.renderAssistant("answer");
     const auto text = out.str();
     const std::string bg = "\x1b[48;2;16;24;32m";
-    CHECK(text.find(bg + "\x1b[2m* Running command\x1b[K\x1b[0m") != std::string::npos);
-    CHECK(text.find(bg + "\x1b[2mstdout: live output\x1b[K\x1b[0m") != std::string::npos);
-    CHECK(text.find(bg + "\x1b[2m* Running command     23ms.\x1b[K\x1b[0m") != std::string::npos);
+    CHECK(text.find(bg + "\x1b[38;2;159;133;108m* Running command\x1b[K\x1b[0m") !=
+          std::string::npos);
+    CHECK(text.find(bg + "\x1b[38;2;159;133;108mstdout: live output\x1b[K\x1b[0m") !=
+          std::string::npos);
+    CHECK(text.find(bg + "\x1b[38;2;159;133;108m* Running command     23ms.\x1b[K\x1b[0m") !=
+          std::string::npos);
     CHECK(text.find(bg + "answer\x1b[K\x1b[0m") != std::string::npos);
 }
 
@@ -786,6 +791,120 @@ TEST_CASE("tool background follows indexed and disabled color policy") {
         } else {
             CHECK(out.str().find("\x1b[48;") == std::string::npos);
             CHECK(out.str().find("\x1b[31m") == std::string::npos);
+            CHECK(out.str().find("\x1b[38;") == std::string::npos);
         }
     }
+}
+
+TEST_CASE("tool labels use a muted theme foreground in truecolor") {
+    for (bool light : {false, true}) {
+        std::ostringstream out;
+        octopus::TerminalCapabilities caps{true, true, true, true, true, false, 80};
+        caps.truecolor = true;
+        caps.terminal_foreground =
+            light ? octopus::TerminalRgb{40, 60, 80} : octopus::TerminalRgb{220, 180, 140};
+        caps.response_background =
+            light ? octopus::TerminalRgb{240, 230, 220} : octopus::TerminalRgb{20, 30, 40};
+        octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+        renderer.startSpinner();
+        renderer.updateActivity("Running command");
+        renderer.finishActivity("23ms.", false);
+        renderer.stopSpinner();
+        const auto foreground = light ? "\x1b[38;2;100;111;122m" : "\x1b[38;2;160;135;110m";
+        const auto text = out.str();
+        CHECK(text.find(std::string(foreground) + "* Running command\x1b[K") != std::string::npos);
+        CHECK(text.find(std::string(foreground) + "* Running command     23ms.\x1b[K") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("tool labels support indexed color and retain red errors") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, true, false, 80};
+    caps.terminal_foreground = octopus::TerminalRgb{220, 180, 140};
+    caps.response_background = octopus::TerminalRgb{20, 30, 40};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.startSpinner();
+    renderer.updateActivity("Running command");
+    renderer.finishActivity("23ms, error.", true);
+    renderer.stopSpinner();
+    CHECK(out.str().find("\x1b[38;5;137m* Running command") != std::string::npos);
+    CHECK(out.str().find("\x1b[31m* Running command     23ms, error.") != std::string::npos);
+}
+
+TEST_CASE("terminal parses the reported default foreground") {
+    CHECK(octopus::parseTerminalForegroundResponse("\x1b]10;rgb:dcdc/b4b4/8c8c\x1b\\") ==
+          octopus::TerminalRgb{220, 180, 140});
+    CHECK_FALSE(octopus::parseTerminalForegroundResponse("\x1b]11;rgb:ffff/ffff/ffff\x1b\\"));
+}
+
+TEST_CASE("terminal color query reads foreground and background with one deadline",
+          "[terminal-renderer][pty]") {
+    ScopedFd master(posix_openpt(O_RDWR | O_NOCTTY));
+    REQUIRE(master.get() >= 0);
+    REQUIRE(grantpt(master.get()) == 0);
+    REQUIRE(unlockpt(master.get()) == 0);
+    const char *name = ptsname(master.get());
+    REQUIRE(name != nullptr);
+    ScopedFd slave(open(name, O_RDWR | O_NOCTTY));
+    REQUIRE(slave.get() >= 0);
+    bool saw_both = false;
+    std::thread responder([&] {
+        std::array<char, 64> bytes{};
+        const auto count = read(master.get(), bytes.data(), bytes.size());
+        if (count > 0) {
+            const std::string_view query(bytes.data(), static_cast<std::size_t>(count));
+            saw_both = query.find("\x1b]10;?\x1b\\") != std::string::npos &&
+                       query.find("\x1b]11;?\x1b\\") != std::string::npos;
+            constexpr std::string_view reply =
+                "\x1b]11;rgb:1414/1e1e/2828\x1b\\\x1b]10;rgb:dcdc/b4b4/8c8c\x1b\\";
+            write(master.get(), reply.data(), reply.size());
+        }
+    });
+    const auto colors = octopus::queryTerminalColors(slave.get(), slave.get());
+    responder.join();
+    CHECK(saw_both);
+    CHECK(colors.foreground == octopus::TerminalRgb{220, 180, 140});
+    CHECK(colors.background == octopus::TerminalRgb{20, 30, 40});
+}
+
+TEST_CASE("tool to assistant separator uses the response background") {
+    for (bool indexed : {false, true}) {
+        std::ostringstream out;
+        octopus::TerminalCapabilities caps{true, true, true, true, true, false, 80};
+        caps.truecolor = !indexed;
+        caps.terminal_background = octopus::TerminalRgb{0, 0, 95};
+        caps.response_background = octopus::deriveResponseBackground(*caps.terminal_background);
+        octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+        renderer.startSpinner();
+        renderer.updateActivity("Running command");
+        renderer.finishActivity("23ms.", false);
+        renderer.renderAssistant("answer");
+        const std::string bg = indexed ? "\x1b[48;5;18m" : "\x1b[48;2;15;15;105m";
+        CHECK(out.str().find(bg + "\x1b[K\x1b[0m\n" + bg + "answer") != std::string::npos);
+    }
+}
+
+TEST_CASE("terminal color query preserves already pending user input", "[terminal-renderer][pty]") {
+    ScopedFd master(posix_openpt(O_RDWR | O_NOCTTY));
+    REQUIRE(master.get() >= 0);
+    REQUIRE(grantpt(master.get()) == 0);
+    REQUIRE(unlockpt(master.get()) == 0);
+    const char *name = ptsname(master.get());
+    REQUIRE(name != nullptr);
+    ScopedFd slave(open(name, O_RDWR | O_NOCTTY));
+    REQUIRE(slave.get() >= 0);
+    constexpr std::string_view input = "typed input\n";
+    REQUIRE(write(master.get(), input.data(), input.size()) == static_cast<ssize_t>(input.size()));
+    pollfd pending{slave.get(), POLLIN, 0};
+    REQUIRE(poll(&pending, 1, 1000) == 1);
+    const auto colors = octopus::queryTerminalColors(slave.get(), slave.get());
+    CHECK_FALSE(colors.foreground);
+    CHECK_FALSE(colors.background);
+    pending.revents = 0;
+    REQUIRE(poll(&pending, 1, 100) == 1);
+    std::array<char, 32> bytes{};
+    const auto count = read(slave.get(), bytes.data(), bytes.size());
+    REQUIRE(count == static_cast<ssize_t>(input.size()));
+    CHECK(std::string_view(bytes.data(), static_cast<std::size_t>(count)) == input);
 }

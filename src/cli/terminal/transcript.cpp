@@ -164,8 +164,10 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
         if (offset == begin)
             break;
         output += background;
-        if (capabilities_.sgr_attributes)
-            output += error && capabilities_.color ? "\x1b[31m" : "\x1b[2m";
+        if (error && capabilities_.color)
+            output += "\x1b[31m";
+        else
+            output += cli_detail::mutedForegroundPrefix(capabilities_);
         output.append(completed, begin, offset - begin);
         if (!background.empty())
             output += "\x1b[K";
@@ -232,7 +234,11 @@ void TranscriptRenderer::renderAssistant(std::string_view markdown) {
     }
     ensureTranscriptEnding(encoded);
     if (capabilities_.interactive_session) {
-        encoded.insert(encoded.begin(), '\n');
+        const auto background =
+            tool_completed_ ? cli_detail::responseBackgroundPrefix(capabilities_) : std::string{};
+        const auto separator =
+            background.empty() ? std::string("\n") : background + "\x1b[K\x1b[0m\n";
+        encoded.insert(0, separator);
     }
     std::lock_guard<std::mutex> lock(output_mutex_);
     out_.write(encoded.data(), static_cast<std::streamsize>(encoded.size()));
@@ -308,8 +314,12 @@ void TranscriptRenderer::writeActivityLocked(std::string_view text, bool permane
             return;
         }
         output += background;
-        if (capabilities_.sgr_attributes && spinner_thread_.joinable())
-            output += "\x1b[2m";
+        if (spinner_thread_.joinable()) {
+            if (activity_label_.empty())
+                output += capabilities_.sgr_attributes ? "\x1b[2m" : "";
+            else
+                output += cli_detail::mutedForegroundPrefix(capabilities_);
+        }
         output += line;
         if (!background.empty())
             output += "\x1b[K";

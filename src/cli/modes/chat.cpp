@@ -128,11 +128,15 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         presentation.width_query = [] { return queryTerminalWidth(STDOUT_FILENO); };
     }
     if (&in == &std::cin && &out == &std::cout && presentation.capabilities.color &&
-        !presentation.capabilities.response_background.has_value()) {
-        const auto background = queryTerminalBackground(STDIN_FILENO, STDOUT_FILENO);
-        if (background.has_value()) {
-            presentation.capabilities.terminal_background = background;
-            presentation.capabilities.response_background = deriveResponseBackground(*background);
+        (!presentation.capabilities.terminal_foreground ||
+         !presentation.capabilities.response_background)) {
+        const auto colors = queryTerminalColors(STDIN_FILENO, STDOUT_FILENO);
+        if (colors.foreground)
+            presentation.capabilities.terminal_foreground = colors.foreground;
+        if (colors.background) {
+            presentation.capabilities.terminal_background = colors.background;
+            presentation.capabilities.response_background =
+                deriveResponseBackground(*colors.background);
         }
     }
     return runCliChat(options, runtime, in, out, err, std::move(presentation), tool_runtime);

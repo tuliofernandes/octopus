@@ -279,10 +279,15 @@ shows literal argument text without added quotes (`<empty>` denotes an empty
 argument); this display does not change argv. Long actions wrap to the terminal
 width. Consecutive tool lines stay adjacent, while a blank line separates the
 spinner and assistant prose from surrounding content. While `os.exec` runs, a
-bounded output area shows up to two labeled tail lines. Tool previews and
-details use the same response background as assistant text when available,
-while preserving muted labels and red errors. The renderer sanitizes controls
-and clips by terminal cells. Details are cleared
+bounded output area shows up to two labeled tail lines. Tool previews, details
+and the blank separator before assistant text use the same response background
+when available. Labels use an explicit muted foreground blended 70% from the
+terminal foreground and 30% from the response background; errors remain red.
+Foreground detection uses OSC 10 or the approximate `COLORFGBG` palette, with
+a contrast-based neutral fallback when unavailable. The OSC 10/11 query shares
+a 100 ms deadline and is skipped if input is already pending; input arriving
+during the query may be consumed. The renderer sanitizes controls and clips by
+terminal cells. Details are cleared
 at completion; resizing abandons multiline redraw and falls back to a single
 line. Activity is suppressed without interactive cursor/erase support or a
 usable width and while tool debugging is enabled. These presentation details

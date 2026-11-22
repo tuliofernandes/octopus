@@ -146,6 +146,16 @@ std::optional<TerminalRgb> colorFromColorFgbg(std::optional<std::string> value) 
     return index.has_value() ? xtermIndexedColor(*index) : std::nullopt;
 }
 
+std::optional<TerminalRgb> foregroundFromColorFgbg(std::optional<std::string> value) noexcept {
+    if (!value)
+        return std::nullopt;
+    const auto separator = value->find(';');
+    if (separator == std::string::npos)
+        return std::nullopt;
+    const auto index = parseUnsigned(std::string_view(*value).substr(0, separator), 10, 255);
+    return index ? xtermIndexedColor(*index) : std::nullopt;
+}
+
 double relativeLuminance(TerminalRgb color) noexcept {
     const auto linearize = [](std::uint8_t component) {
         const double srgb = static_cast<double>(component) / 255.0;
@@ -287,6 +297,34 @@ std::string cli_detail::responseBackgroundPrefix(const TerminalCapabilities &cap
                             capabilities.terminal_background);
 }
 
+std::string cli_detail::mutedForegroundPrefix(const TerminalCapabilities &capabilities) {
+    if (!capabilities.sgr_attributes)
+        return {};
+    if (!capabilities.color)
+        return "\x1b[2m";
+    const auto assumed_background =
+        capabilities.terminal_foreground &&
+                relativeLuminance(*capabilities.terminal_foreground) < 0.4
+            ? TerminalRgb{255, 255, 255}
+            : TerminalRgb{0, 0, 0};
+    const auto background = capabilities.response_background.value_or(
+        capabilities.terminal_background.value_or(assumed_background));
+    const auto assumed =
+        relativeLuminance(background) < 0.5 ? TerminalRgb{220, 220, 220} : TerminalRgb{40, 40, 40};
+    const auto foreground = capabilities.terminal_foreground.value_or(assumed);
+    const auto blend = [](std::uint8_t fg, std::uint8_t bg) {
+        return static_cast<std::uint8_t>((7U * fg + 3U * bg + 5U) / 10U);
+    };
+    const TerminalRgb muted{blend(foreground.red, background.red),
+                            blend(foreground.green, background.green),
+                            blend(foreground.blue, background.blue)};
+    if (capabilities.truecolor)
+        return "\x1b[38;2;" + std::to_string(muted.red) + ";" + std::to_string(muted.green) + ";" +
+               std::to_string(muted.blue) + "m";
+    const auto index = nearestXtermColorIndex(muted, xtermColorIndex(background), background);
+    return "\x1b[38;5;" + std::to_string(index) + "m";
+}
+
 TerminalCapabilities
 makeTerminalCapabilities(bool input_is_tty, bool output_is_tty, std::string_view term,
                          std::optional<std::string_view> no_color, bool utf8,
@@ -318,13 +356,17 @@ TerminalCapabilities detectTerminalCapabilities(std::istream &in, std::ostream &
     const bool output_is_tty = standard_output && isatty(STDOUT_FILENO) != 0;
     const std::optional<std::string> term = environmentValue("TERM");
     const std::optional<std::string> no_color = environmentValue("NO_COLOR");
-    const auto terminal_background = colorFromColorFgbg(environmentValue("COLORFGBG"));
-    return makeTerminalCapabilities(
+    const auto color_fgbg = environmentValue("COLORFGBG");
+    const auto terminal_background = colorFromColorFgbg(color_fgbg);
+    auto capabilities = makeTerminalCapabilities(
         input_is_tty, output_is_tty, term.value_or(""),
         no_color.has_value() ? std::optional<std::string_view>{std::string_view(*no_color)}
                              : std::nullopt,
         localeIsUtf8(), output_is_tty ? queryTerminalWidth(STDOUT_FILENO) : std::nullopt,
         environmentSupportsTruecolor(), terminal_background);
+    if (capabilities.color)
+        capabilities.terminal_foreground = foregroundFromColorFgbg(color_fgbg);
+    return capabilities;
 }
 
 std::optional<std::size_t> queryTerminalWidth(int fd) noexcept {
@@ -335,8 +377,9 @@ std::optional<std::size_t> queryTerminalWidth(int fd) noexcept {
     return static_cast<std::size_t>(size.ws_col);
 }
 
-std::optional<TerminalRgb> parseTerminalBackgroundResponse(std::string_view response) noexcept {
-    const std::size_t marker = response.find("]11;");
+static std::optional<TerminalRgb>
+parseTerminalColorResponse(std::string_view response, std::string_view marker_text) noexcept {
+    const std::size_t marker = response.find(marker_text);
     if (marker == std::string_view::npos) {
         return std::nullopt;
     }
@@ -379,24 +422,35 @@ std::optional<TerminalRgb> parseTerminalBackgroundResponse(std::string_view resp
     return TerminalRgb{scaleHexComponent(red), scaleHexComponent(green), scaleHexComponent(blue)};
 }
 
-std::optional<TerminalRgb> queryTerminalBackground(int input_fd, int output_fd) noexcept {
+std::optional<TerminalRgb> parseTerminalBackgroundResponse(std::string_view response) noexcept {
+    return parseTerminalColorResponse(response, "]11;");
+}
+
+std::optional<TerminalRgb> parseTerminalForegroundResponse(std::string_view response) noexcept {
+    return parseTerminalColorResponse(response, "]10;");
+}
+
+TerminalColors queryTerminalColors(int input_fd, int output_fd) noexcept {
     if (input_fd < 0 || output_fd < 0 || isatty(input_fd) == 0 || isatty(output_fd) == 0) {
-        return std::nullopt;
+        return {};
     }
+    pollfd pending{input_fd, POLLIN, 0};
+    if (poll(&pending, 1, 0) != 0)
+        return {};
 
     termios original{};
     if (tcgetattr(input_fd, &original) != 0) {
-        return std::nullopt;
+        return {};
     }
     termios query_mode = original;
     query_mode.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
     query_mode.c_cc[VMIN] = 0;
     query_mode.c_cc[VTIME] = 0;
     if (tcsetattr(input_fd, TCSANOW, &query_mode) != 0) {
-        return std::nullopt;
+        return {};
     }
 
-    constexpr std::string_view query = "\x1b]11;?\x1b\\";
+    constexpr std::string_view query = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
     std::size_t written = 0;
     bool write_failed = false;
     while (written < query.size()) {
@@ -411,11 +465,11 @@ std::optional<TerminalRgb> queryTerminalBackground(int input_fd, int output_fd) 
         }
     }
 
-    std::optional<TerminalRgb> background;
+    TerminalColors colors;
     std::array<char, kMaximumTerminalResponseBytes> response{};
     std::size_t response_size = 0;
     /**
-     * OSC 11 is optional; bound the wait so an unresponsive terminal does not
+     * OSC 10 and 11 are optional; bound the wait so an unresponsive terminal does not
      * block chat startup. The original terminal mode is restored below.
      */
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{100};
@@ -440,9 +494,10 @@ std::optional<TerminalRgb> queryTerminalBackground(int input_fd, int output_fd) 
             read(input_fd, response.data() + response_size, response.size() - response_size);
         if (count > 0) {
             response_size += static_cast<std::size_t>(count);
-            background =
-                parseTerminalBackgroundResponse(std::string_view(response.data(), response_size));
-            if (background.has_value()) {
+            const auto received = std::string_view(response.data(), response_size);
+            colors.foreground = parseTerminalForegroundResponse(received);
+            colors.background = parseTerminalBackgroundResponse(received);
+            if (colors.foreground && colors.background) {
                 break;
             }
         } else if (count < 0 && errno == EINTR) {
@@ -453,7 +508,11 @@ std::optional<TerminalRgb> queryTerminalBackground(int input_fd, int output_fd) 
     }
 
     tcsetattr(input_fd, TCSANOW, &original);
-    return background;
+    return colors;
+}
+
+std::optional<TerminalRgb> queryTerminalBackground(int input_fd, int output_fd) noexcept {
+    return queryTerminalColors(input_fd, output_fd).background;
 }
 
 TerminalRgb deriveResponseBackground(TerminalRgb background) noexcept {

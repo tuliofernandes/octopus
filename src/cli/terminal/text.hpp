@@ -14,6 +14,7 @@ struct TerminalCapabilities;
 namespace octopus::cli_detail {
 
 std::string responseBackgroundPrefix(const TerminalCapabilities &capabilities);
+std::string mutedForegroundPrefix(const TerminalCapabilities &capabilities);
 
 struct DecodedCodePoint {
     std::uint32_t value = 0xFFFD;

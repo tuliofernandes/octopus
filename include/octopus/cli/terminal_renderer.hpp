@@ -41,6 +41,7 @@ struct TerminalCapabilities {
     bool utf8 = false;
     std::optional<std::size_t> columns;
     std::optional<TerminalRgb> terminal_background;
+    std::optional<TerminalRgb> terminal_foreground;
     std::optional<TerminalRgb> response_background;
     bool truecolor = false;
 };
@@ -52,7 +53,15 @@ makeTerminalCapabilities(bool input_is_tty, bool output_is_tty, std::string_view
                          std::optional<TerminalRgb> terminal_background = std::nullopt) noexcept;
 TerminalCapabilities detectTerminalCapabilities(std::istream &in, std::ostream &out);
 std::optional<std::size_t> queryTerminalWidth(int fd) noexcept;
+
+struct TerminalColors {
+    std::optional<TerminalRgb> foreground;
+    std::optional<TerminalRgb> background;
+};
+
+TerminalColors queryTerminalColors(int input_fd, int output_fd) noexcept;
 std::optional<TerminalRgb> queryTerminalBackground(int input_fd, int output_fd) noexcept;
+std::optional<TerminalRgb> parseTerminalForegroundResponse(std::string_view response) noexcept;
 std::optional<TerminalRgb> parseTerminalBackgroundResponse(std::string_view response) noexcept;
 TerminalRgb deriveResponseBackground(TerminalRgb background) noexcept;
 

@@ -722,7 +722,8 @@ TEST_CASE("chat flushes the command preview before a running process finishes") 
     CHECK(screen.find("* Running /bin/sh -c sleep 2") != std::string::npos);
     CHECK(screen.find("ms") == std::string::npos);
     CHECK(screen.find("error") == std::string::npos);
-    CHECK(started_bytes.find("\x1b[2m* Running /bin/sh -c sleep 2") != std::string::npos);
+    CHECK(started_bytes.find("\x1b[38;5;") != std::string::npos);
+    CHECK(started_bytes.find("m* Running /bin/sh -c sleep 2") != std::string::npos);
     CHECK(started_rows.find("\n* Running /bin/sh -c sleep 2") != std::string::npos);
     CHECK(final_rows.find("\n* Running /bin/sh -c sleep 2     ") != std::string::npos);
     CHECK(final_rows.find("ms.\n") != std::string::npos);
