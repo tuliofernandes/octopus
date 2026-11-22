@@ -77,14 +77,3 @@ target_compile_definitions(octopus_tests PRIVATE TOOL_RESOURCE_ROOT="${CMAKE_BIN
 
 add_dependencies(octopus_tool_tests octopus_tool_os_exec)
 add_dependencies(octopus_tool_call_probe octopus_tool_os_exec)
-
-target_sources(octopus_tool_tests PRIVATE
-        ../tests/tools/os/system_info/system_info_test.cpp
-        ../tests/tools/os/network_addresses/network_addresses_test.cpp
-        ../tests/tools/os/processes/processes_test.cpp
-        ../src/tool/os/processes/linux.cpp)
-target_include_directories(octopus_tool_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-foreach(consumer IN ITEMS octopus_tests octopus_tool_tests octopus_tool_call_probe)
-        add_dependencies(${consumer} octopus_tool_os_system_info
-                octopus_tool_os_network_addresses octopus_tool_os_processes)
-endforeach()

@@ -728,7 +728,7 @@ TEST_CASE("chat flushes the command preview before a running process finishes") 
     CHECK(started_bytes.find("m* Running /bin/sh -c sleep 2") != std::string::npos);
     CHECK(started_rows.find("\n* Running /bin/sh -c sleep 2") != std::string::npos);
     CHECK(final_rows.find("\n* Running /bin/sh -c sleep 2     ") != std::string::npos);
-    CHECK(final_rows.find("s.\n") != std::string::npos);
+    CHECK(final_rows.find("ms.\n") != std::string::npos);
 }
 
 TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
