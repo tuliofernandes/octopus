@@ -79,6 +79,8 @@ void TranscriptRenderer::startSpinner() {
         {
             std::lock_guard<std::mutex> detail_lock(detail_mutex_);
             detail_tail_.clear();
+            detail_stream_.clear();
+            detail_pending_.clear();
         }
         writeActivityLocked(capabilities_.utf8 ? "\xE2\xA0\x8B" : "|", false);
     }
@@ -117,31 +119,57 @@ void TranscriptRenderer::updateActivityDetail(std::string_view stream, std::stri
     if (!lock.owns_lock())
         return;
     constexpr std::size_t limit = 2048;
-    if (text.size() > limit)
-        text.remove_prefix(text.size() - limit);
-    if (stream.size() > 32)
-        stream = stream.substr(0, 32);
-    auto content = sanitizeTerminalText(text);
-    auto prefix = sanitizeTerminalText(stream);
+    auto prefix = sanitizeTerminalText(stream.substr(0, 32));
     for (char &byte : prefix)
         if (byte == '\n' || byte == '\t')
             byte = ' ';
-    prefix += ": ";
-    std::size_t pos = 0;
-    while (pos < content.size()) {
-        auto end = content.find('\n', pos);
-        detail_tail_ +=
-            "\n" + prefix + content.substr(pos, end == std::string::npos ? end : end - pos);
-        if (end == std::string::npos)
-            break;
-        pos = end + 1;
+    if (detail_stream_ != prefix) {
+        detail_stream_ = prefix;
+        if (!detail_tail_.empty() && detail_tail_.back() != '\n')
+            detail_tail_ += '\n';
     }
-    if (detail_tail_.size() > limit)
-        detail_tail_.erase(0, detail_tail_.size() - limit);
+    if (detail_pending_.size() >= 8 && detail_pending_.count(prefix) == 0)
+        detail_pending_.clear();
+    std::string input = std::move(detail_pending_[prefix]);
+    detail_pending_[prefix].clear();
+    input.append(text);
+    std::size_t offset = 0;
+    while (offset < input.size()) {
+        const auto byte = static_cast<unsigned char>(input[offset]);
+        const std::size_t length = byte >= 0xc2 && byte <= 0xdf   ? 2
+                                   : byte >= 0xe0 && byte <= 0xef ? 3
+                                   : byte >= 0xf0 && byte <= 0xf4 ? 4
+                                                                  : 1;
+        if (length > input.size() - offset) {
+            detail_pending_[prefix] = input.substr(offset);
+            break;
+        }
+        const auto decoded = cli_detail::decodeCodePoint(input, offset);
+        const auto consumed = decoded.valid ? decoded.bytes : std::size_t{1};
+        auto piece = sanitizeTerminalText(std::string_view(input).substr(offset, consumed));
+        offset += consumed;
+        for (std::size_t i = 0; i < piece.size(); ++i) {
+            if (detail_tail_.empty() || detail_tail_.back() == '\n')
+                detail_tail_ += prefix + ": ";
+            detail_tail_ += piece[i];
+        }
+    }
+    if (detail_tail_.size() > limit) {
+        auto start = detail_tail_.size() - limit;
+        while (start < detail_tail_.size() &&
+               (static_cast<unsigned char>(detail_tail_[start]) & 0xc0U) == 0x80U)
+            ++start;
+        detail_tail_.erase(0, start);
+        auto newline = detail_tail_.find('\n');
+        if (newline != std::string::npos)
+            detail_tail_.erase(0, newline + 1);
+        else
+            detail_tail_.insert(0, prefix + ": ");
+    }
     std::size_t lines = 0;
     for (std::size_t i = detail_tail_.size(); i > 0; --i) {
         if (detail_tail_[i - 1] == '\n' && ++lines == 3) {
-            detail_tail_.erase(0, i - 1);
+            detail_tail_.erase(0, i);
             break;
         }
     }
@@ -196,6 +224,8 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     {
         std::lock_guard<std::mutex> detail_lock(detail_mutex_);
         detail_tail_.clear();
+        detail_stream_.clear();
+        detail_pending_.clear();
     }
 }
 

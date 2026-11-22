@@ -930,3 +930,36 @@ TEST_CASE("tool durations switch to decimal seconds only above one second") {
     renderer.stopSpinner();
     CHECK(out.str().find("\x1b[31m* Running command     1.2s, error.\x1b[0m") != std::string::npos);
 }
+
+TEST_CASE("activity output joins fragmented lines and UTF-8 safely") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, false, false, 80};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.startSpinner();
+    renderer.updateActivity("Running example");
+    renderer.updateActivityDetail("stdout", "hello ");
+    renderer.updateActivityDetail("stdout", "world ");
+    renderer.updateActivityDetail("stdout", std::string("\xc3", 1));
+    renderer.updateActivityDetail("stdout", std::string("\xa9\n", 2));
+    renderer.updateActivity("Running example");
+    CHECK(out.str().find("stdout: hello world é") != std::string::npos);
+    CHECK(out.str().find("\xef\xbf\xbd") == std::string::npos);
+    renderer.stopSpinner();
+}
+
+TEST_CASE("activity output trims multibyte text at character boundaries") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, false, false, 80};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.startSpinner();
+    renderer.updateActivity("Running example");
+    std::string text;
+    for (int i = 0; i < 1000; ++i)
+        text += "é";
+    renderer.updateActivityDetail("stdout", text);
+    renderer.updateActivityDetail("stdout", std::string(100, 'x'));
+    renderer.updateActivity("Running example");
+    CHECK(out.str().find("stdout: é") != std::string::npos);
+    CHECK(octopus::sanitizeTerminalText(out.str()).find("\xef\xbf\xbd") == std::string::npos);
+    renderer.stopSpinner();
+}

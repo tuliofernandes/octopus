@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -160,6 +161,8 @@ class TranscriptRenderer final {
     std::string activity_label_;
     std::mutex detail_mutex_;
     std::string detail_tail_;
+    std::string detail_stream_;
+    std::map<std::string, std::string> detail_pending_;
     std::size_t detail_rows_ = 0;
     std::optional<std::size_t> detail_width_;
     bool detail_disabled_ = false;
