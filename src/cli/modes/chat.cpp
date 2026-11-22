@@ -235,10 +235,27 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         ToolActivity activity(renderer);
         ++turn_number;
         generation_number = 0;
-        auto completion = tool_runtime ? tool_runtime->turn(input.text, request.cancellation, &sink,
-                                                            debug_tools ? nullptr : &activity,
-                                                            trace, generation_trace)
-                                       : runtime.completeStreaming(request, sink);
+        auto turn = [&]() -> chat::TurnResult {
+            if (tool_runtime)
+                return tool_runtime->turn(input.text, request.cancellation, &sink,
+                                          debug_tools ? nullptr : &activity, trace,
+                                          generation_trace);
+            auto completion = runtime.completeStreaming(request, sink);
+            const auto status = !completion.hasValue() ? chat::TurnStatus::InfrastructureFailure
+                                : completion.value().finish_reason == llm::FinishReason::Cancelled
+                                    ? chat::TurnStatus::Cancelled
+                                    : chat::TurnStatus::Completed;
+            return {status, std::move(completion)};
+        }();
+        auto completion = std::move(turn.completion);
+        if (turn.status == chat::TurnStatus::InterruptedBudget ||
+            turn.status == chat::TurnStatus::InterruptedProtocol) {
+            renderer.clearActivity();
+            err << "Turn interrupted: " << sanitizeTerminalText(completion.error()) << '\n';
+            conversation.messages.pop_back();
+            result.last_completion = std::move(completion);
+            continue;
+        }
 
         if (completionFailed(completion)) {
             result.exit_code = 1;

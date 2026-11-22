@@ -172,6 +172,7 @@ TEST_CASE("runtime stops after prompt compilation failure", "[llm]") {
     CHECK(events == std::vector<std::string>{"compile"});
     CHECK_FALSE(result.hasValue());
     CHECK(result.error() == "compile failed");
+    CHECK(result.failureKind() == octopus::llm::FailureKind::Generic);
 }
 
 TEST_CASE("runtime stops after inference backend failure", "[llm]") {
@@ -187,6 +188,7 @@ TEST_CASE("runtime stops after inference backend failure", "[llm]") {
     CHECK(events == std::vector<std::string>{"compile", "generate"});
     CHECK_FALSE(result.hasValue());
     CHECK(result.error() == "generate failed");
+    CHECK(result.failureKind() == octopus::llm::FailureKind::Generic);
 }
 
 TEST_CASE("runtime reports assistant response parse failure", "[llm]") {
@@ -202,6 +204,7 @@ TEST_CASE("runtime reports assistant response parse failure", "[llm]") {
     CHECK(events == std::vector<std::string>{"compile", "generate", "parse"});
     CHECK_FALSE(result.hasValue());
     CHECK(result.error() == "parse failed");
+    CHECK(result.failureKind() == octopus::llm::FailureKind::InvalidResponse);
 }
 
 TEST_CASE("runtime passes cancellation to generation and skips parsing", "[llm]") {

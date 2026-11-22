@@ -92,3 +92,53 @@ TEST_CASE("activity falls back to identity when label generation throws") {
               .status == Status::Success);
     CHECK(observer.label == "test.fallback");
 }
+
+TEST_CASE("executor turns nonstandard policy exceptions into structured failure") {
+    Registry registry;
+    REQUIRE(registry.add(
+        {"test", "throwing", "test", {{"type", "object"}}, {}},
+        [](const auto &, const auto *) { return "unused"; },
+        [](const auto &) { return std::string{}; }));
+
+    struct Policy : SecurityPolicy {
+        AuthorizationDecision authorize(const Definition &, const Call &) const override {
+            throw 42;
+        }
+    } policy;
+
+    auto result =
+        Executor(registry, policy).execute({"call-1", "test.throwing", nlohmann::json::object()});
+    CHECK(result.call_id == "call-1");
+    CHECK(result.status == Status::Failure);
+    CHECK(result.output == "unknown tool execution exception");
+}
+
+TEST_CASE("nonstandard handler exceptions retain duration and finished activity") {
+    Registry registry;
+    REQUIRE(registry.add(
+        {"test", "throwing", "test", {{"type", "object"}}, {}},
+        [](const auto &, const auto *) -> Outcome { throw 42; },
+        [](const auto &) { return std::string{}; }));
+
+    struct Observer : ActivityObserver {
+        int starts = 0, finishes = 0;
+
+        void started(const ActivityStart &) override { ++starts; }
+
+        void finished(const ActivityStart &, const Result &result) override {
+            ++finishes;
+            CHECK(result.status == Status::Failure);
+            CHECK(result.duration.has_value());
+        }
+    } observer;
+
+    AllowAllSecurityPolicy policy;
+    auto result =
+        Executor(registry, policy)
+            .execute({"call-1", "test.throwing", nlohmann::json::object()}, nullptr, &observer);
+    CHECK(result.status == Status::Failure);
+    CHECK(result.duration.has_value());
+    CHECK(result.output == "unknown handler exception");
+    CHECK(observer.starts == 1);
+    CHECK(observer.finishes == 1);
+}

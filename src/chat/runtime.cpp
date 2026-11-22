@@ -1,5 +1,6 @@
 #include "octopus/chat/runtime.hpp"
 
+#include <exception>
 #include <string>
 
 namespace octopus::chat {
@@ -27,11 +28,9 @@ const char *statusName(tool::Status status) {
 
 } /* namespace */
 
-llm::CompletionResult Runtime::turn(const std::string &text,
-                                    const core::CancellationToken *cancellation,
-                                    llm::CompletionSink *sink, tool::ActivityObserver *observer,
-                                    const ToolTrace &trace,
-                                    const GenerationTrace &generation_trace) {
+TurnResult Runtime::turn(const std::string &text, const core::CancellationToken *cancellation,
+                         llm::CompletionSink *sink, tool::ActivityObserver *observer,
+                         const ToolTrace &trace, const GenerationTrace &generation_trace) {
     history_.messages.push_back({llm::Role::User, text});
     bool accepted = false;
     std::size_t rounds = 0;
@@ -61,7 +60,15 @@ llm::CompletionResult Runtime::turn(const std::string &text,
 
         const auto start = generation_trace ? std::chrono::steady_clock::now()
                                             : std::chrono::steady_clock::time_point{};
-        auto completion = sink ? llm_.completeStreaming(request, *sink) : llm_.complete(request);
+        auto completion = [&]() -> llm::CompletionResult {
+            try {
+                return sink ? llm_.completeStreaming(request, *sink) : llm_.complete(request);
+            } catch (const std::exception &error) {
+                return llm::CompletionResult::failure(error.what());
+            } catch (...) {
+                return llm::CompletionResult::failure("unknown inference exception");
+            }
+        }();
         if (generation_trace) {
             const auto elapsed = std::chrono::steady_clock::now() - start;
             try {
@@ -77,13 +84,16 @@ llm::CompletionResult Runtime::turn(const std::string &text,
         if (!completion.hasValue()) {
             if (!accepted)
                 history_.messages.pop_back();
-            return completion;
+            const auto status = completion.failureKind() == llm::FailureKind::InvalidResponse
+                                    ? TurnStatus::InterruptedProtocol
+                                    : TurnStatus::InfrastructureFailure;
+            return {status, std::move(completion)};
         }
 
         if (completion.value().finish_reason == llm::FinishReason::Cancelled) {
             if (!accepted)
                 history_.messages.pop_back();
-            return completion;
+            return {TurnStatus::Cancelled, std::move(completion)};
         }
 
         /**
@@ -94,11 +104,15 @@ llm::CompletionResult Runtime::turn(const std::string &text,
         auto &response = completion.value().response;
         if (response.tool_calls.empty()) {
             history_.messages.push_back({llm::Role::Assistant, response.text});
-            return completion;
+            return {TurnStatus::Completed, std::move(completion)};
         }
 
-        if (rounds++ >= round_limit_)
-            return llm::CompletionResult::failure("tool round limit reached");
+        if (rounds++ >= round_limit_) {
+            if (!accepted)
+                history_.messages.pop_back();
+            return {TurnStatus::InterruptedBudget,
+                    llm::CompletionResult::failure("tool round limit reached")};
+        }
 
         /**
          * The runtime, not the model parser, assigns session-unique IDs. The
@@ -135,17 +149,20 @@ llm::CompletionResult Runtime::turn(const std::string &text,
              */
             nlohmann::json payload = {{"status", statusName(result.status)},
                                       {"output", result.output}};
+            const auto encoded =
+                payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
             if (trace) {
                 try {
-                    trace(call, payload, result.duration);
+                    trace(call, nlohmann::json::parse(encoded), result.duration);
                 } catch (...) {
                 }
             }
-            history_.messages.push_back({llm::Role::Tool, payload.dump(), {}, call.id});
+            history_.messages.push_back({llm::Role::Tool, encoded, {}, call.id});
         }
 
         if (cancelled || (cancellation && cancellation->isCancellationRequested())) {
-            return llm::CompletionResult::success({{}, llm::FinishReason::Cancelled, 0});
+            return {TurnStatus::Cancelled,
+                    llm::CompletionResult::success({{}, llm::FinishReason::Cancelled, 0})};
         }
     }
 }

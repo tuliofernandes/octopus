@@ -50,7 +50,8 @@ CompletionResult Runtime::completeImpl(const CompletionRequest &request, Complet
     const auto parsed = integration_.parser().parse(raw, request.conversation.tools);
     if (!parsed.hasValue()) {
         return CompletionResult::failure(
-            parsed.error().empty() ? "assistant response parsing failed" : parsed.error());
+            parsed.error().empty() ? "assistant response parsing failed" : parsed.error(),
+            FailureKind::InvalidResponse);
     }
 
     return CompletionResult::success({parsed.value(), raw.finish_reason, raw.generated_tokens});

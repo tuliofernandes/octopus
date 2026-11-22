@@ -15,6 +15,29 @@ using ToolTrace = std::function<void(const tool::Call &, const nlohmann::json &,
 using GenerationTrace =
     std::function<void(std::chrono::steady_clock::duration, const llm::CompletionResult &)>;
 
+enum class TurnStatus {
+    Completed,
+    Cancelled,
+    InterruptedBudget,
+    InterruptedProtocol,
+    InfrastructureFailure
+};
+
+struct TurnResult {
+    TurnStatus status;
+    llm::CompletionResult completion;
+
+    bool hasValue() const noexcept { return completion.hasValue(); }
+
+    explicit operator bool() const noexcept { return hasValue(); }
+
+    const llm::Completion &value() const { return completion.value(); }
+
+    llm::Completion &value() { return completion.value(); }
+
+    const std::string &error() const { return completion.error(); }
+};
+
 class Runtime final {
   public:
     Runtime(llm::Runtime &llm, const tool::Registry &registry, const tool::Executor &executor,
@@ -22,11 +45,9 @@ class Runtime final {
         : llm_(llm), registry_(registry), executor_(executor), base_(std::move(base)),
           round_limit_(round_limit) {}
 
-    llm::CompletionResult turn(const std::string &text, const core::CancellationToken *cancellation,
-                               llm::CompletionSink *sink = nullptr,
-                               tool::ActivityObserver *observer = nullptr,
-                               const ToolTrace &trace = {},
-                               const GenerationTrace &generation_trace = {});
+    TurnResult turn(const std::string &text, const core::CancellationToken *cancellation,
+                    llm::CompletionSink *sink = nullptr, tool::ActivityObserver *observer = nullptr,
+                    const ToolTrace &trace = {}, const GenerationTrace &generation_trace = {});
 
     const llm::Conversation &history() const { return history_; }
 

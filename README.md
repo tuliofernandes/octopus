@@ -315,7 +315,14 @@ insert a shell, rewrite calls or guarantee that every generation follows them.
 cycle, as authorized in the implementation plan. This is a temporary exception
 to the explicit-approval product principle; approval and isolation remain
 future security work. Interactive chat executes calls serially with at most
-eight tool rounds per turn. One-shot `ask` does not use tools.
+eight tool rounds per turn. If the round limit is reached or the model emits an
+invalid response, chat reports the interruption and accepts another question.
+Previously executed calls and their correlated results remain in the session;
+the rejected proposal is not executed. Compilation or inference failures remain
+fatal to the CLI session. One-shot `ask` does not use tools and retains its
+existing failure behavior. Tool result serialization replaces invalid UTF-8 in
+output with the replacement character; valid results are preserved. Native
+modules run in-process and are not isolated from crashes.
 
 Tool sources and manifests live under `src/tool/<category>/<name>/`, alongside
 the tool infrastructure files in `src/tool/`. Deterministic fixtures live under

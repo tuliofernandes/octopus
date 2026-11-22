@@ -88,11 +88,15 @@ enum class FinishReason {
     Cancelled,
 };
 
+enum class FailureKind { Generic, InvalidResponse };
+
 template <typename Value> class Result final {
   public:
     static Result success(Value value) { return Result(std::move(value)); }
 
-    static Result failure(std::string error) { return Result(Error{std::move(error)}); }
+    static Result failure(std::string error, FailureKind kind = FailureKind::Generic) {
+        return Result(Error{std::move(error), kind});
+    }
 
     bool hasValue() const noexcept { return std::holds_alternative<Value>(state_); }
 
@@ -104,9 +108,12 @@ template <typename Value> class Result final {
 
     const std::string &error() const { return std::get<Error>(state_).message; }
 
+    FailureKind failureKind() const { return std::get<Error>(state_).kind; }
+
   private:
     struct Error {
         std::string message;
+        FailureKind kind;
     };
 
     explicit Result(Value value) : state_(std::move(value)) {}

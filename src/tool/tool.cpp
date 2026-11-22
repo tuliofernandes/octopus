@@ -131,6 +131,8 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
         return result;
     } catch (const std::exception &error) {
         return {call.id, Status::Failure, error.what()};
+    } catch (...) {
+        return {call.id, Status::Failure, "unknown tool execution exception"};
     }
 }
 
