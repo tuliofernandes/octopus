@@ -2,9 +2,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
+namespace octopus {
+
+struct TerminalCapabilities;
+
+} /* namespace octopus */
+
 namespace octopus::cli_detail {
+
+std::string responseBackgroundPrefix(const TerminalCapabilities &capabilities);
 
 struct DecodedCodePoint {
     std::uint32_t value = 0xFFFD;

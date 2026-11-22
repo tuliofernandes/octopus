@@ -280,6 +280,13 @@ std::string stylePrefix(const TerminalTextStyle &style, TerminalEncodingPolicy p
 
 } /* namespace */
 
+std::string cli_detail::responseBackgroundPrefix(const TerminalCapabilities &capabilities) {
+    if (!capabilities.sgr_attributes || !capabilities.color || !capabilities.response_background)
+        return {};
+    return backgroundPrefix(*capabilities.response_background, capabilities.truecolor,
+                            capabilities.terminal_background);
+}
+
 TerminalCapabilities
 makeTerminalCapabilities(bool input_is_tty, bool output_is_tty, std::string_view term,
                          std::optional<std::string_view> no_color, bool utf8,

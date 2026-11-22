@@ -279,8 +279,10 @@ shows literal argument text without added quotes (`<empty>` denotes an empty
 argument); this display does not change argv. Long actions wrap to the terminal
 width. Consecutive tool lines stay adjacent, while a blank line separates the
 spinner and assistant prose from surrounding content. While `os.exec` runs, a
-bounded output area shows up to two labeled tail lines. The
-renderer sanitizes controls and clips by terminal cells. Details are cleared
+bounded output area shows up to two labeled tail lines. Tool previews and
+details use the same response background as assistant text when available,
+while preserving muted labels and red errors. The renderer sanitizes controls
+and clips by terminal cells. Details are cleared
 at completion; resizing abandons multiline redraw and falls back to a single
 line. Activity is suppressed without interactive cursor/erase support or a
 usable width and while tool debugging is enabled. These presentation details

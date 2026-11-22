@@ -148,6 +148,7 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     const auto completed = (capabilities_.utf8 ? "• " : "* ") + activity_label_ + "     " + text;
     clearActivityLocked();
     std::string output;
+    const auto background = cli_detail::responseBackgroundPrefix(capabilities_);
     std::size_t offset = 0;
     while (offset < completed.size()) {
         const auto begin = offset;
@@ -162,9 +163,12 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
         }
         if (offset == begin)
             break;
+        output += background;
         if (capabilities_.sgr_attributes)
             output += error && capabilities_.color ? "\x1b[31m" : "\x1b[2m";
         output.append(completed, begin, offset - begin);
+        if (!background.empty())
+            output += "\x1b[K";
         if (capabilities_.sgr_attributes)
             output += "\x1b[0m";
         output += "\n";
@@ -295,10 +299,24 @@ void TranscriptRenderer::writeActivityLocked(std::string_view text, bool permane
         for (std::size_t i = 0; i < detail_rows_; ++i)
             output += "\r\x1b[2K\x1b[1A";
     }
+    const auto background = activity_label_.empty()
+                                ? std::string{}
+                                : cli_detail::responseBackgroundPrefix(capabilities_);
+    auto appendLine = [&](const std::string &line, bool detail = false) {
+        if (detail && background.empty()) {
+            output += line;
+            return;
+        }
+        output += background;
+        if (capabilities_.sgr_attributes && spinner_thread_.joinable())
+            output += "\x1b[2m";
+        output += line;
+        if (!background.empty())
+            output += "\x1b[K";
+        output += "\x1b[0m";
+    };
     output += "\r\x1b[2K";
-    if (capabilities_.sgr_attributes && spinner_thread_.joinable())
-        output += "\x1b[2m";
-    output += clip(std::string(text)) + "\x1b[0m";
+    appendLine(clip(std::string(text)));
     detail_rows_ = 0;
     if (!permanent && !detail_disabled_ && *width >= 20) {
         std::string tail;
@@ -324,13 +342,16 @@ void TranscriptRenderer::writeActivityLocked(std::string_view text, bool permane
             }
             if (lines.size() > 2)
                 lines.erase(lines.begin(), lines.end() - 2);
-            output += "\n\r\x1b[2K--- output ---";
+            output += "\n\r\x1b[2K";
+            appendLine("--- output ---", true);
             ++detail_rows_;
             for (const auto &line : lines) {
-                output += "\n\r\x1b[2K" + clip(line);
+                output += "\n\r\x1b[2K";
+                appendLine(clip(line), true);
                 ++detail_rows_;
             }
-            output += "\n\r\x1b[2K--------------";
+            output += "\n\r\x1b[2K";
+            appendLine("--------------", true);
             ++detail_rows_;
             detail_width_ = width;
         }

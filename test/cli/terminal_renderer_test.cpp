@@ -730,3 +730,62 @@ TEST_CASE("tool error colors the complete command line and resets styling") {
           std::string::npos);
     CHECK(out.str().find("answer") != std::string::npos);
 }
+
+TEST_CASE("tool activity uses the response background for live details and completion") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, true, false, 60};
+    caps.truecolor = true;
+    caps.response_background = octopus::TerminalRgb{16, 24, 32};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::milliseconds{10});
+    renderer.startSpinner();
+    renderer.updateActivity("Running command");
+    renderer.updateActivityDetail("stdout", "live output");
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    renderer.finishActivity("23ms.", false);
+    renderer.renderAssistant("answer");
+    const auto text = out.str();
+    const std::string bg = "\x1b[48;2;16;24;32m";
+    CHECK(text.find(bg + "\x1b[2m* Running command\x1b[K\x1b[0m") != std::string::npos);
+    CHECK(text.find(bg + "\x1b[2mstdout: live output\x1b[K\x1b[0m") != std::string::npos);
+    CHECK(text.find(bg + "\x1b[2m* Running command     23ms.\x1b[K\x1b[0m") != std::string::npos);
+    CHECK(text.find(bg + "answer\x1b[K\x1b[0m") != std::string::npos);
+}
+
+TEST_CASE("tool error wraps with response background and red foreground on every row") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, true, false, 20};
+    caps.truecolor = true;
+    caps.response_background = octopus::TerminalRgb{16, 24, 32};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.startSpinner();
+    renderer.updateActivity("Running command with a long target");
+    renderer.finishActivity("7ms, error.", true);
+    renderer.stopSpinner();
+    const auto text = out.str();
+    const std::string prefix = "\x1b[48;2;16;24;32m\x1b[31m";
+    const auto first = text.find(prefix + "* Running");
+    REQUIRE(first != std::string::npos);
+    const auto next = text.find("\x1b[K\x1b[0m\n" + prefix, first);
+    CHECK(next != std::string::npos);
+    CHECK(text.find("error.\x1b[K\x1b[0m", first) != std::string::npos);
+}
+
+TEST_CASE("tool background follows indexed and disabled color policy") {
+    for (const bool color : {true, false}) {
+        std::ostringstream out;
+        octopus::TerminalCapabilities caps{true, true, true, true, color, false, 80};
+        caps.response_background = octopus::deriveResponseBackground({0, 0, 95});
+        caps.terminal_background = octopus::TerminalRgb{0, 0, 95};
+        octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+        renderer.startSpinner();
+        renderer.updateActivity("Running command");
+        renderer.finishActivity("3ms, error.", true);
+        renderer.stopSpinner();
+        if (color) {
+            CHECK(out.str().find("\x1b[48;5;18m\x1b[31m* Running command") != std::string::npos);
+        } else {
+            CHECK(out.str().find("\x1b[48;") == std::string::npos);
+            CHECK(out.str().find("\x1b[31m") == std::string::npos);
+        }
+    }
+}
