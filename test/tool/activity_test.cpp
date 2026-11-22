@@ -32,7 +32,8 @@ TEST_CASE("activity events correlate outcomes and isolate presentation exception
                 throw std::runtime_error("failed");
             return {Status::Cancelled, "partial", "Stopped"};
         },
-        [](const auto &) { return std::string{}; }, [](const auto &) { return ActivityDescriptor{"Reading", "/tmp/example"}; }));
+        [](const auto &) { return std::string{}; },
+        [](const auto &) { return ActivityDescriptor{"Reading", "/tmp/example"}; }));
 
     struct Observer : ActivityObserver {
         int starts = 0, finishes = 0;

@@ -92,8 +92,14 @@ void TranscriptRenderer::updateActivityDetail(std::string_view stream, std::stri
     constexpr std::size_t limit = 2048;
     if (text.size() > limit)
         text.remove_prefix(text.size() - limit);
+    if (stream.size() > 32)
+        stream = stream.substr(0, 32);
     auto content = sanitizeTerminalText(text);
-    const auto prefix = sanitizeTerminalText(stream) + ": ";
+    auto prefix = sanitizeTerminalText(stream);
+    for (char &byte : prefix)
+        if (byte == '\n' || byte == '\t')
+            byte = ' ';
+    prefix += ": ";
     std::size_t pos = 0;
     while (pos < content.size()) {
         auto end = content.find('\n', pos);

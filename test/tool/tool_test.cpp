@@ -340,7 +340,7 @@ TEST_CASE("handler owns structured output and operational status") {
     CHECK(result.output.at("partial") == true);
 }
 
-TEST_CASE("loader rejects ABI v1 before reading callbacks") {
+TEST_CASE("loader rejects ABI v2 before reading callbacks") {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / "octopus-legacy-module-test";
     const auto dir = root / "misc/hello_world";

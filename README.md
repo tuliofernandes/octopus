@@ -213,8 +213,8 @@ runtime backend selection.
 
 The independent `octopus_tool` library discovers version-1 JSON manifests under
 category/name directories and loads adjacent native `tool` modules. Modules use
-ABI v2 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
-ABI v1 is rejected and all distributed modules must be rebuilt together.
+ABI v3 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
+earlier ABIs are rejected and all distributed modules must be rebuilt together.
 Modules are trusted code loaded into the Octopus process.
 
 Manifest envelopes reject unknown fields. Parameter schemas use Draft-07,
@@ -270,13 +270,15 @@ promised. The descriptor wrapper follows Linux close/EINTR behavior.
 Every dispatched handler receives executor-measured, optional steady-clock
 duration, including handler failures and cancellation. Rejections before
 handler entry have no duration. Optional synchronous activity observers receive
-correlated start/end events; their exceptions and label errors cannot change
-operational results. The CLI adapts labels and completion summaries to the
-existing transient spinner, showing measured milliseconds, sanitizing controls
-and clipping UTF-8 by terminal cells. Activity is suppressed in redirected
-output and cleared on completion/error/cancellation. Labels, summaries and
-durations are not added to model history. No output previews or permanent
-activity messages are emitted.
+correlated start, detail and end events; their exceptions and descriptor errors
+cannot change operational results. The CLI shows a muted action and target,
+then a persistent `Done`, `Error` or `Cancelled` line with duration. While
+`os.exec` runs, a bounded output area shows up to two labeled tail lines. The
+renderer sanitizes controls and clips by terminal cells. Details are cleared
+at completion; resizing abandons multiline redraw and falls back to a single
+line. Activity is suppressed without interactive cursor/erase support or a
+usable width and while tool debugging is enabled. These presentation details
+are not added to model history.
 
 CLI requests identify the local operating system through POSIX `uname` when
 available and state that tools run on this computer. Shared model-neutral

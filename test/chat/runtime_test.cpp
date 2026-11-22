@@ -360,7 +360,8 @@ TEST_CASE("CLI presents generic tool activity summaries without adding them to h
         [](const auto &, const auto *) {
             return octopus::tool::Outcome{octopus::tool::Status::Success, "hidden", "Exit 2"};
         },
-        validateEmpty, [](const auto &) { return octopus::tool::ActivityDescriptor{"Running", "example"}; }));
+        validateEmpty,
+        [](const auto &) { return octopus::tool::ActivityDescriptor{"Running", "example"}; }));
     octopus::tool::AllowAllSecurityPolicy policy;
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {});

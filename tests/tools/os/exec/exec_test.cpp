@@ -419,3 +419,32 @@ TEST_CASE("os.exec emits live output before cancellation") {
     CHECK(result.status == Status::Cancelled);
     CHECK_FALSE(result.output.at("stdout").get<std::string>().empty());
 }
+
+TEST_CASE("os.exec ignores exceptions from output observers") {
+    Registry registry;
+    loadTools(registry, TOOL_RESOURCE_ROOT);
+    AllowAllSecurityPolicy policy;
+
+    struct Observer : ActivityObserver {
+        int updates = 0;
+
+        void started(const ActivityStart &) override {}
+
+        void updated(const ActivityStart &, const ActivityDetail &) override {
+            ++updates;
+            throw std::runtime_error("presentation failed");
+        }
+
+        void finished(const ActivityStart &, const Result &) override {}
+    } observer;
+
+    auto result =
+        Executor(registry, policy)
+            .execute(
+                {"id", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"argv", "literal"}}}},
+                nullptr, &observer);
+    CHECK(observer.updates > 0);
+    CHECK(result.status == Status::Failure);
+    CHECK(result.output.at("exit_code") == 2);
+    CHECK(result.output.at("stdout") == "[literal]");
+}

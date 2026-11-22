@@ -1,10 +1,12 @@
 #include "octopus/cli/terminal_renderer.hpp"
 
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstddef>
 #include <fcntl.h>
+#include <future>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -616,4 +618,90 @@ TEST_CASE("spinner clips multibyte labels at terminal cell boundaries") {
     CHECK(output.str().find("...") != std::string::npos);
     CHECK(output.str().find("界") != std::string::npos);
     CHECK(octopus::sanitizeTerminalText(output.str()).find("\xef\xbf\xbd") == std::string::npos);
+}
+
+TEST_CASE("activity details are bounded sanitized and cleared at completion") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, true, false, 60};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::milliseconds{10});
+    renderer.startSpinner();
+    renderer.updateActivity("Running example");
+    renderer.updateActivityDetail("stdout", "discarded\n" + std::string(5000, 'x') +
+                                                "\nline one\nline two\x1b[31m\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    renderer.finishActivity("Done. 1ms", false);
+    renderer.stopSpinner();
+    CHECK(out.str().find("stdout") != std::string::npos);
+    CHECK(out.str().find("discarded") == std::string::npos);
+    CHECK(out.str().find("line two") != std::string::npos);
+    CHECK(out.str().find("\x1b[31mline") == std::string::npos);
+    CHECK(out.str().find("Done. 1ms") != std::string::npos);
+}
+
+TEST_CASE("activity abandons multiline cursor movement after resize") {
+    std::ostringstream out;
+    std::atomic<std::size_t> width{60};
+    octopus::TerminalCapabilities caps{true, true, true, true, false, false, 60};
+    octopus::TranscriptRenderer renderer(
+        out, caps, [&] { return width.load(); }, std::chrono::milliseconds{10});
+    renderer.startSpinner();
+    renderer.updateActivity("Running example");
+    renderer.updateActivityDetail("stderr", "before resize");
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    width = 40;
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    renderer.finishActivity("Error. 5ms", true);
+    renderer.stopSpinner();
+    const auto text = out.str();
+    const auto area = text.find("--- output ---");
+    REQUIRE(area != std::string::npos);
+    const auto fallback = text.find("\n\r\x1b[2K\x1b[2m", area + 1);
+    REQUIRE(fallback != std::string::npos);
+    CHECK(text.find("\x1b[1A", fallback) == std::string::npos);
+    CHECK(text.find("Error. 5ms", fallback) != std::string::npos);
+}
+
+TEST_CASE("activity output updates do not wait for a slow terminal") {
+    struct SlowBuffer : std::streambuf {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool block = false, entered = false, release = false;
+
+        std::streamsize xsputn(const char *, std::streamsize count) override {
+            std::unique_lock<std::mutex> lock(mutex);
+            if (block) {
+                entered = true;
+                changed.notify_all();
+                changed.wait(lock, [&] { return release; });
+            }
+            return count;
+        }
+    } buffer;
+
+    std::ostream out(&buffer);
+    octopus::TerminalCapabilities caps{true, true, true, true, false, false, 60};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::milliseconds{10});
+    renderer.startSpinner();
+    {
+        std::lock_guard<std::mutex> lock(buffer.mutex);
+        buffer.block = true;
+    }
+    bool blocked;
+    {
+        std::unique_lock<std::mutex> lock(buffer.mutex);
+        blocked =
+            buffer.changed.wait_for(lock, std::chrono::seconds{2}, [&] { return buffer.entered; });
+    }
+    auto update = std::async(std::launch::async,
+                             [&] { renderer.updateActivityDetail("stdout", "live output"); });
+    const auto status = update.wait_for(std::chrono::milliseconds{200});
+    {
+        std::lock_guard<std::mutex> lock(buffer.mutex);
+        buffer.release = true;
+    }
+    buffer.changed.notify_all();
+    update.wait();
+    renderer.stopSpinner();
+    CHECK(blocked);
+    CHECK(status == std::future_status::ready);
 }
