@@ -19,11 +19,11 @@ octopus::tool::Outcome execute(const nlohmann::json &args,
         cancel);
 }
 
-std::string label(const nlohmann::json &args) {
-    std::string text = "Running command " + args.at("program").dump();
+octopus::tool::ActivityDescriptor label(const nlohmann::json &args) {
+    std::string text = args.at("program").dump();
     for (const auto &arg : args.at("args"))
         text += " " + arg.dump();
-    return text;
+    return {"Running", std::move(text)};
 }
 
 } /* namespace */

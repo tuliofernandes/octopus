@@ -32,7 +32,7 @@ TEST_CASE("activity events correlate outcomes and isolate presentation exception
                 throw std::runtime_error("failed");
             return {Status::Cancelled, "partial", "Stopped"};
         },
-        [](const auto &) { return std::string{}; }, [](const auto &) { return "Custom label"; }));
+        [](const auto &) { return std::string{}; }, [](const auto &) { return ActivityDescriptor{"Reading", "/tmp/example"}; }));
 
     struct Observer : ActivityObserver {
         int starts = 0, finishes = 0;
@@ -42,7 +42,8 @@ TEST_CASE("activity events correlate outcomes and isolate presentation exception
             ++starts;
             CHECK(event.call_id == "id");
             CHECK(event.identity == "test.activity");
-            CHECK(event.label == "Custom label");
+            CHECK(event.descriptor.action == "Reading");
+            CHECK(event.descriptor.target == "/tmp/example");
             throw std::runtime_error("UI start");
         }
 
@@ -74,12 +75,12 @@ TEST_CASE("activity falls back to identity when label generation throws") {
     REQUIRE(registry.add(
         {"test", "fallback", "fallback", {{"type", "object"}}, {}},
         [](const auto &, const auto *) { return "ok"; }, [](const auto &) { return std::string{}; },
-        [](const auto &) -> std::string { throw std::runtime_error("label"); }));
+        [](const auto &) -> ActivityDescriptor { throw std::runtime_error("label"); }));
 
     struct Observer : ActivityObserver {
         std::string label;
 
-        void started(const ActivityStart &event) override { label = event.label; }
+        void started(const ActivityStart &event) override { label = event.descriptor.target; }
 
         void finished(const ActivityStart &, const Result &) override {}
     } observer;

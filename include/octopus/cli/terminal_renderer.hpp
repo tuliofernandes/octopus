@@ -120,6 +120,7 @@ class TranscriptRenderer final {
     void finishThinking(std::chrono::steady_clock::duration elapsed);
     void startSpinner();
     void updateActivity(std::string_view label);
+    void finishActivity(std::string_view label, bool error);
     void stopSpinner() noexcept;
     void clearActivity() noexcept;
     void renderAssistant(std::string_view markdown);

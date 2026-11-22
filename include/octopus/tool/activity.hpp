@@ -6,8 +6,13 @@ namespace octopus::tool {
 
 struct Result;
 
+struct ActivityDescriptor {
+    std::string action, target;
+};
+
 struct ActivityStart {
-    std::string call_id, identity, label;
+    std::string call_id, identity;
+    ActivityDescriptor descriptor;
 };
 
 /* Borrowed synchronous observer; exceptions never change operational results. */

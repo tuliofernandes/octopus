@@ -44,7 +44,7 @@ struct Outcome {
     Outcome(const char *text) : Outcome(std::string(text)) {}
 };
 
-using ActivityLabel = std::function<std::string(const nlohmann::json &)>;
+using ActivityLabel = std::function<ActivityDescriptor(const nlohmann::json &)>;
 
 struct Result {
     std::string call_id;

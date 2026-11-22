@@ -80,6 +80,20 @@ void TranscriptRenderer::updateActivity(std::string_view label) {
     writeActivityLocked((capabilities_.utf8 ? "\xE2\xA0\x8B " : "| ") + activity_label_, false);
 }
 
+void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
+    auto text = sanitizeTerminalText(label);
+    for (char &byte : text)
+        if (byte == '\n' || byte == '\t')
+            byte = ' ';
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    if (spinner_stop_requested_ || !activity_visible_)
+        return;
+    activity_label_.clear();
+    if (error && capabilities_.color)
+        text = "\x1b[31m" + text;
+    writeActivityLocked(text, true);
+}
+
 void TranscriptRenderer::stopSpinner() noexcept {
     {
         std::lock_guard<std::mutex> lock(output_mutex_);

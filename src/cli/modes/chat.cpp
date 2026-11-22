@@ -39,21 +39,21 @@ class ToolActivity final : public tool::ActivityObserver {
     explicit ToolActivity(TranscriptRenderer &renderer) : renderer_(renderer) {}
 
     void started(const tool::ActivityStart &event) override {
-        renderer_.updateActivity(event.label);
+        renderer_.updateActivity(event.descriptor.action + " " + event.descriptor.target);
     }
 
     void finished(const tool::ActivityStart &, const tool::Result &result) override {
-        std::string text =
-            result.summary.value_or(result.status == tool::Status::Success     ? "Ok"
-                                    : result.status == tool::Status::Cancelled ? "Cancelled"
-                                                                               : "Failed");
+        std::string text = result.status == tool::Status::Success     ? "Done"
+                           : result.status == tool::Status::Cancelled ? "Cancelled"
+                                                                      : "Error";
         if (result.duration)
             text += ". " +
                     std::to_string(
                         std::chrono::duration_cast<std::chrono::milliseconds>(*result.duration)
                             .count()) +
                     "ms";
-        renderer_.updateActivity(text);
+        renderer_.finishActivity(text, result.status != tool::Status::Success &&
+                                           result.status != tool::Status::Cancelled);
     }
 
   private:

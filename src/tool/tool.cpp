@@ -65,10 +65,10 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
             return {call.id, Status::Denied, std::move(decision.reason)};
         if (cancellation && cancellation->isCancellationRequested())
             return {call.id, Status::Cancelled, "cancelled"};
-        ActivityStart event{call.id, call.identity, call.identity};
+        ActivityStart event{call.id, call.identity, {"Running", call.identity}};
         try {
             if (entry->label)
-                event.label = entry->label(call.arguments);
+                event.descriptor = entry->label(call.arguments);
         } catch (...) {
         }
         if (observer) {

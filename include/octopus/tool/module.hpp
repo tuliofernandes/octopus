@@ -12,10 +12,10 @@ struct ToolModule {
     unsigned version;
     std::string (*validate)(const nlohmann::json &);
     Outcome (*execute)(const nlohmann::json &, const core::CancellationToken *);
-    std::string (*label)(const nlohmann::json &) = nullptr;
+    ActivityDescriptor (*label)(const nlohmann::json &) = nullptr;
 };
 
 using ToolModuleEntry = const ToolModule *(*)();
-inline constexpr unsigned kToolModuleVersion = 2;
+inline constexpr unsigned kToolModuleVersion = 3;
 
 } /* namespace octopus::tool */

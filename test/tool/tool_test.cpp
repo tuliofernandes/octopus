@@ -350,6 +350,6 @@ TEST_CASE("loader rejects ABI v1 before reading callbacks") {
     fs::copy_file(LEGACY_MODULE_PATH, dir / (std::string("tool") + TOOL_MODULE_SUFFIX),
                   fs::copy_options::overwrite_existing);
     Registry registry;
-    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v2"));
+    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v3"));
     fs::remove_all(root);
 }

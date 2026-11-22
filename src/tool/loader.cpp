@@ -42,7 +42,7 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
         const ToolModule *module = entry();
         if (!module || module->version != kToolModuleVersion || !module->validate ||
             !module->execute)
-            throw std::runtime_error("invalid tool module (expected ABI v2): " + path.string());
+            throw std::runtime_error("invalid tool module (expected ABI v3): " + path.string());
         auto validate = module->validate;
         auto execute = module->execute;
         auto label = module->label;
