@@ -74,9 +74,10 @@ int main(int argc, char **argv) {
     if (argc == 4) {
         if (std::string(argv[3]) != "os.exec")
             return 2;
-        const auto result = chat.turn("Call os.exec exactly once with program /usr/bin/printf and "
-                                      "args [\"octopus-exec-probe\"]. Report the exact stdout.",
-                                      nullptr);
+        const auto result =
+            chat.turn("Call os.exec exactly once with command \"printf octopus-exec-probe\". "
+                      "Report the exact stdout.",
+                      nullptr);
         if (!result) {
             std::cerr << result.error() << '\n';
             return 1;

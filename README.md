@@ -226,26 +226,27 @@ are not applied. Registry dispatch validates the schema, then module semantics,
 then consults the mandatory security policy before invoking the handler.
 
 `misc.hello_world` accepts an empty object and retains its greeting/random-number
-text. `os.exec` accepts a required program and an explicit array of literal
-arguments:
+text. `os.exec` accepts one required nonempty shell command string:
 
 ```json
-{"program":"/usr/bin/printf","args":["%s\n","a b; $HOME"]}
+{"command":"printf '%s\\n' 'hello world' | cat"}
 ```
 
-There is no implicit shell, argument splitting or expansion. To use shell
-syntax, request `/bin/sh` with `args: ["-c", "..."]` explicitly. Embedded NUL is
-invalid; empty arguments are valid. `posix_spawnp` searches PATH for bare names;
-paths resolve against inherited cwd. The command inherits an environment
-snapshot and receives EOF from `/dev/null` on stdin. Stdout/stderr use separate
-pipes drained together with `poll`; neither stream is interactive.
+The command runs as `/bin/sh -c` with shell expansion, pipelines and redirection
+active. Embedded NUL and an empty string are invalid; whitespace-only commands
+are valid shell no-ops. The shell inherits cwd and an environment snapshot and
+receives EOF from `/dev/null` on stdin. Stdout/stderr use separate pipes drained
+together with `poll`; neither stream is interactive. This contract replaces
+`program`/`args` and does not accept the previous format.
 
 Handlers return JSON output and an operational status. Chat records the result
 once as `{"status":"success","output":...}` with the correlated tool-call ID.
 For `os.exec`, output is an object containing nullable `exit_code` and `signal`,
 `stdout`, `stderr`, `stdout_truncated`, `stderr_truncated` and
 `capture_incomplete`. Exit code zero is success; nonzero exit, signal termination
-and spawn/I/O errors are failures. Stderr alone does not indicate failure.
+and spawn/I/O errors are failures. Exit code and signal describe the shell
+process: a command terminated by a signal can instead produce a shell exit
+code. Stderr alone does not indicate failure.
 Cancellation returns `cancelled` with partial output after process cleanup.
 
 Retention is bounded during capture to 8,192 bytes and 200 lines per stream.
@@ -276,8 +277,7 @@ action and target, then appends elapsed time when execution finishes. Times up
 to 1000 ms use integer milliseconds; longer times use seconds with one decimal.
 Failures show the complete command in red when color is supported and end with the
 elapsed time and `error.`; cancellation remains explicit. The `os.exec` preview
-shows literal argument text without added quotes (`<empty>` denotes an empty
-argument); this display does not change argv. Long actions wrap to the terminal
+shows the command string without modifying it. Long actions wrap to the terminal
 width. Consecutive tool lines stay adjacent, while a blank line separates the
 spinner and assistant prose from surrounding content. While `os.exec` runs, a
 bounded output area shows up to two labeled tail lines. Tool previews, details
@@ -302,15 +302,11 @@ and keep that assessment internal. They also ask it to use local evidence and
 revise its approach after
 command errors and answer once enough information is available. These are
 model instructions; the existing eight-round runtime limit remains enforced.
-The catalog explicitly requires `args: []` for programs without arguments.
-Parameter descriptions and Draft-07 `examples` demonstrate an executable with
-separate arguments and an explicit shell pipeline. The developer prompt also
-gives direct/pipeline formatting examples and asks the model to inspect command
-exit codes and diagnostics when a command fails. It prefers
-local files/interfaces for machine facts, distinguishes a local interface IP
-from a public-IP lookup, and asks for concise answers with a compact default
-process table. These instructions guide the model; they do not split arguments,
-insert a shell, rewrite calls or guarantee that every generation follows them.
+The catalog and developer prompt describe the single shell-command field and
+show shell syntax. They also ask the model to inspect exit codes and diagnostics,
+prefer local files/interfaces for machine facts, distinguish a local interface IP
+from a public-IP lookup, and use a compact default process table. These
+instructions do not guarantee correct commands or factual answers.
 
 `AllowAllSecurityPolicy` deliberately permits valid calls in this controlled
 cycle, as authorized in the implementation plan. This is a temporary exception
@@ -337,9 +333,8 @@ cmake --build build --target octopus_tool_tests
 ```
 
 The Qwen XML parser receives the advertised catalog, preserving declared string
-parameters and JSON-decoding explicitly non-string types. This keeps `args`
-an array when using the real GGUF template; schema enforcement remains in the
-executor. Other parsers can retain their existing context-free implementation.
+parameters and JSON-decoding explicitly non-string types. This preserves structured non-string parameters for tools that declare them;
+schema enforcement remains in the executor. Other parsers can retain their existing context-free implementation.
 
 Opt-in real-model probes verify executor output in continuation prompts:
 
@@ -351,7 +346,7 @@ cmake --build build --target octopus_tool_call_probe
 ```
 
 The default probe checks two hello calls and a normal turn. The `os.exec` mode
-requests `/usr/bin/printf`, checks actual structured stdout/exit status and its
+requests a `printf` command, checks actual structured stdout/exit status and its
 presence in the continuation prompt, then checks the final answer. Use the
 corresponding build directory for the local AMD HIP backend.
 

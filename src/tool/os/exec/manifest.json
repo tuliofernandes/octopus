@@ -2,48 +2,23 @@
   "schema_version": 1,
   "category": "os",
   "name": "exec",
-  "description": "Runs one executable with literal arguments, without an implicit shell. Inherits cwd and environment, receives EOF on stdin, and returns bounded stdout/stderr. Both program and args are required. Put only the executable in program and one argument per args element. For pipes or redirection, explicitly run /bin/sh with args [\"-c\", \"the shell command\"]. Tool status is success for exit code 0, failure for nonzero exit, signal termination or launch errors, and cancelled for cancellation. Review output.exit_code, output.signal and diagnostics when correcting a failed call; stderr alone does not indicate failure.",
+  "description": "Executes a complete command string using /bin/sh -c. Shell syntax, pipes and redirection are active. Inherits cwd and environment, receives EOF on stdin, and returns bounded stdout/stderr. Success means the shell exited with code 0; nonzero exit, signal termination and launch errors are failures. Review output.exit_code, output.signal and diagnostics; stderr alone does not mean failure.",
   "parameters": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
     "properties": {
-      "program": {
+      "command": {
         "type": "string",
         "minLength": 1,
-        "description": "Executable name or path only. Put flags and arguments in args. A path itself may contain spaces. Use an explicit shell for pipes or redirection."
-      },
-      "args": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        },
-        "description": "Required array of literal arguments, one element per argument, for example [\"aux\", \"--sort=-%mem\"]. Use [] for no arguments. For /bin/sh use [\"-c\", \"complete shell command\"]."
+        "description": "Complete non-empty /bin/sh command. Quote arguments as needed; pipes and redirection use shell syntax."
       }
     },
-    "required": [
-      "program",
-      "args"
-    ],
+    "required": ["command"],
     "additionalProperties": false,
     "examples": [
-      {
-        "program": "/usr/bin/id",
-        "args": []
-      },
-      {
-        "program": "ps",
-        "args": [
-          "aux",
-          "--sort=-%mem"
-        ]
-      },
-      {
-        "program": "/bin/sh",
-        "args": [
-          "-c",
-          "ps aux --sort=-%mem | head -n 11"
-        ]
-      }
+      {"command": "id"},
+      {"command": "ps aux --sort=-%mem | head -n 11"},
+      {"command": "printf '%s\\n' 'hello world'"}
     ]
   },
   "permissions": []

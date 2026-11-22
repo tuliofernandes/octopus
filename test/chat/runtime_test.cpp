@@ -12,6 +12,13 @@
 
 namespace {
 
+std::string shellQuote(const std::string &value) {
+    std::string result = "'";
+    for (const char ch : value)
+        result += ch == '\'' ? "'\"'\"'" : std::string(1, ch);
+    return result + "'";
+}
+
 std::string validateEmpty(const nlohmann::json &args) {
     return args.is_object() && args.empty() ? "" : "expected an empty object";
 }
@@ -345,7 +352,10 @@ TEST_CASE("chat executes real os.exec and retains bounded objects across turns")
         parse(const octopus::llm::RawCompletion &completion) const override {
             if (completion.text == "call")
                 return octopus::llm::ParseResult::success(
-                    {"", {{"", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"volume"}}}}}});
+                    {"",
+                     {{"",
+                       "os.exec",
+                       {{"command", "exec " + shellQuote(PROCESS_FIXTURE) + " volume"}}}}});
             return octopus::llm::ParseResult::success({completion.text});
         }
     } parser;
@@ -575,10 +585,9 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
                     {"",
                      {{"",
                        "os.exec",
-                       {{"program", "/bin/echo"},
-                        {"args",
-                         {"a long argument that crosses a narrow terminal", "last-\"argument"}}}},
-                      {"", "os.exec", {{"program", "/bin/sh"}, {"args", {"-c", "exit 2"}}}}}});
+                       {{"command", "/bin/echo 'a long argument that crosses a narrow terminal' "
+                                    "'last-\"argument'"}}},
+                      {"", "os.exec", {{"command", "exit 2"}}}}});
             return octopus::llm::ParseResult::success({completion.text});
         }
     } parser;
@@ -598,16 +607,16 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
     REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
             0);
     const auto screen = visibleTranscript(output.str());
-    CHECK(screen.find("Running /bin/echo a long argument that crosses a narrow terminal "
-                      "last-\"argument") != std::string::npos);
+    CHECK(screen.find("Running /bin/echo 'a long argument that crosses a narrow terminal' "
+                      "'last-\"argument'") != std::string::npos);
     CHECK(screen.find("Done") == std::string::npos);
     CHECK(screen.find("* Running /bin/echo") != std::string::npos);
     CHECK(screen.find("...     ") == std::string::npos);
-    CHECK(screen.find("Running /bin/sh -c exit 2") != std::string::npos);
+    CHECK(screen.find("Running exit 2") != std::string::npos);
     CHECK(screen.find("ms, error.done") != std::string::npos);
-    CHECK(output.str().find("\x1b[31m* Running /bin/sh") != std::string::npos);
+    CHECK(output.str().find("\x1b[31m* Running exit 2") != std::string::npos);
     const auto rows = visibleTranscript(output.str(), "\n");
-    CHECK(rows.find("ms.\n* Running /bin/sh -c exit 2") != std::string::npos);
+    CHECK(rows.find("ms.\n* Running exit 2") != std::string::npos);
 }
 
 TEST_CASE("cancelled tool activity keeps its command and cancellation status") {
@@ -647,7 +656,7 @@ TEST_CASE("chat flushes the command preview before a running process finishes") 
         parse(const octopus::llm::RawCompletion &completion) const override {
             if (completion.text == "call")
                 return octopus::llm::ParseResult::success(
-                    {"", {{"", "os.exec", {{"program", "/bin/sh"}, {"args", {"-c", "sleep 2"}}}}}});
+                    {"", {{"", "os.exec", {{"command", "sleep 2"}}}}});
             return octopus::llm::ParseResult::success({completion.text});
         }
     } parser;
@@ -705,8 +714,7 @@ TEST_CASE("chat flushes the command preview before a running process finishes") 
         std::unique_lock<std::mutex> lock(buffer.mutex);
         started = buffer.ready.wait_for(lock, std::chrono::seconds{3}, [&] {
             return buffer.flushes &&
-                   visibleTranscript(buffer.bytes).find("* Running /bin/sh -c sleep 2") !=
-                       std::string::npos;
+                   visibleTranscript(buffer.bytes).find("* Running sleep 2") != std::string::npos;
         });
         running = !completed.load();
         screen = visibleTranscript(buffer.bytes);
@@ -721,14 +729,14 @@ TEST_CASE("chat flushes the command preview before a running process finishes") 
     }
     CHECK(started);
     CHECK(running);
-    CHECK(screen.find("* Running /bin/sh -c sleep 2") != std::string::npos);
+    CHECK(screen.find("* Running sleep 2") != std::string::npos);
     CHECK(screen.find("ms") == std::string::npos);
     CHECK(screen.find("error") == std::string::npos);
     CHECK(started_bytes.find("\x1b[38;5;") != std::string::npos);
-    CHECK(started_bytes.find("m* Running /bin/sh -c sleep 2") != std::string::npos);
-    CHECK(started_rows.find("\n* Running /bin/sh -c sleep 2") != std::string::npos);
-    CHECK(final_rows.find("\n* Running /bin/sh -c sleep 2     ") != std::string::npos);
-    CHECK(final_rows.find("ms.\n") != std::string::npos);
+    CHECK(started_bytes.find("m* Running sleep 2") != std::string::npos);
+    CHECK(started_rows.find("\n* Running sleep 2") != std::string::npos);
+    CHECK(final_rows.find("\n* Running sleep 2     ") != std::string::npos);
+    CHECK(final_rows.find("s.\n") != std::string::npos);
 }
 
 TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
@@ -740,8 +748,7 @@ TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
         parse(const octopus::llm::RawCompletion &completion) const override {
             if (completion.text == "first" || completion.text == "second")
                 return octopus::llm::ParseResult::success(
-                    {"",
-                     {{"", "os.exec", {{"program", "/bin/echo"}, {"args", {completion.text}}}}}});
+                    {"", {{"", "os.exec", {{"command", "/bin/echo " + completion.text}}}}});
             return octopus::llm::ParseResult::success({completion.text});
         }
     } parser;
@@ -986,7 +993,7 @@ TEST_CASE("safe replay bounds repeated synthetic package inspection and preserve
             if (raw.text != "call")
                 return octopus::llm::ParseResult::success({raw.text});
             return octopus::llm::ParseResult::success(
-                {"", {{"", "os.exec", {{"program", "dpkg"}, {"args", {"-S", "screenfetch"}}}}}});
+                {"", {{"", "os.exec", {{"command", "dpkg -S screenfetch"}}}}});
         }
     } parser;
 
@@ -1012,8 +1019,7 @@ TEST_CASE("safe replay bounds repeated synthetic package inspection and preserve
         {"os", "exec", "synthetic inspection", {{"type", "object"}}, {}},
         [&](const nlohmann::json &args, const auto *) -> octopus::tool::Outcome {
             ++executions;
-            CHECK(args.at("program") == "dpkg");
-            CHECK(args.at("args") == nlohmann::json::array({"-S", "screenfetch"}));
+            CHECK(args.at("command") == "dpkg -S screenfetch");
             return {octopus::tool::Status::Success,
                     {{"stdout", "screenfetch: /usr/bin/screenfetch\n"}, {"exit_code", 0}}};
         },

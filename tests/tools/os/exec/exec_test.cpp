@@ -13,15 +13,31 @@
 
 using namespace octopus::tool;
 
-TEST_CASE("os.exec preserves literal argv separate streams and nonzero exit") {
+namespace {
+
+std::string quote(const std::string &value) {
+    std::string result = "'";
+    for (const char ch : value)
+        result += ch == '\'' ? "'\"'\"'" : std::string(1, ch);
+    return result + "'";
+}
+
+std::string fixture(const std::vector<std::string> &args) {
+    std::string command = "exec " + quote(PROCESS_FIXTURE);
+    for (const auto &arg : args)
+        command += " " + quote(arg);
+    return command;
+}
+
+} /* namespace */
+
+TEST_CASE("os.exec preserves shell quoting separate streams and nonzero exit") {
     Registry registry;
     loadTools(registry, TOOL_RESOURCE_ROOT);
     AllowAllSecurityPolicy policy;
     auto result =
         Executor(registry, policy)
-            .execute({"process",
-                      "os.exec",
-                      {{"program", PROCESS_FIXTURE}, {"args", {"argv", "a b; $HOME", ""}}}});
+            .execute({"process", "os.exec", {{"command", fixture({"argv", "a b; $HOME", ""})}}});
     REQUIRE(result.status == Status::Failure);
     CHECK(result.output.at("stdout") == "[a b; $HOME][]");
     CHECK(result.output.at("stderr") == "diagnostic");
@@ -29,14 +45,13 @@ TEST_CASE("os.exec preserves literal argv separate streams and nonzero exit") {
     CHECK(result.output.at("signal").is_null());
 }
 
-TEST_CASE("os.exec observes EOF signals launch errors and rejects NUL") {
+TEST_CASE("os.exec observes EOF signals missing commands and rejects NUL") {
     Registry registry;
     loadTools(registry, TOOL_RESOURCE_ROOT);
     AllowAllSecurityPolicy policy;
     Executor executor(registry, policy);
     auto invoke = [&](const std::string &mode) {
-        return executor.execute(
-            {"id", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {mode}}}});
+        return executor.execute({"id", "os.exec", {{"command", fixture({mode})}}});
     };
     auto success = invoke("stdin");
     CHECK(success.status == Status::Success);
@@ -45,22 +60,13 @@ TEST_CASE("os.exec observes EOF signals launch errors and rejects NUL") {
     CHECK(signalled.status == Status::Failure);
     CHECK(signalled.output.at("exit_code").is_null());
     CHECK(signalled.output.at("signal") == SIGTERM);
-    CHECK(executor
-              .execute(
-                  {"id",
-                   "os.exec",
-                   {{"program", "/nonexistent/octopus-test"}, {"args", nlohmann::json::array()}}})
-              .status == Status::Failure);
-    CHECK(executor
-              .execute({"id",
-                        "os.exec",
-                        {{"program", std::string("x\0y", 3)}, {"args", nlohmann::json::array()}}})
-              .status == Status::InvalidArguments);
-    CHECK(executor
-              .execute({"id",
-                        "os.exec",
-                        {{"program", PROCESS_FIXTURE}, {"args", {std::string("x\0y", 3)}}}})
-              .status == Status::InvalidArguments);
+    const auto missing =
+        executor.execute({"id", "os.exec", {{"command", "/nonexistent/octopus-test"}}});
+    CHECK(missing.status == Status::Failure);
+    CHECK(missing.output.at("exit_code") == 127);
+    CHECK_FALSE(missing.output.at("stderr").get<std::string>().empty());
+    CHECK(executor.execute({"id", "os.exec", {{"command", std::string("x\0y", 3)}}}).status ==
+          Status::InvalidArguments);
 }
 
 TEST_CASE("os.exec drains volume while retaining independent bounded prefixes") {
@@ -69,7 +75,7 @@ TEST_CASE("os.exec drains volume while retaining independent bounded prefixes") 
     AllowAllSecurityPolicy policy;
     Executor executor(registry, policy);
     auto invoke = [&](std::vector<std::string> args) {
-        return executor.execute({"id", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", args}}});
+        return executor.execute({"id", "os.exec", {{"command", fixture(args)}}});
     };
     auto volume = invoke({"volume"});
     REQUIRE(volume.status == Status::Success);
@@ -112,8 +118,7 @@ TEST_CASE("os.exec cancellation reaps the direct child even with closed streams"
     for (const char *mode : {"wait", "closed"}) {
         std::filesystem::remove(ready);
         auto result = executor.execute(
-            {"cancel", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {mode, ready.string()}}}},
-            &token);
+            {"cancel", "os.exec", {{"command", fixture({mode, ready.string()})}}}, &token);
         REQUIRE(result.status == Status::Cancelled);
         CHECK(result.output.at("signal") == SIGKILL);
         CHECK_FALSE(result.output.at("stdout").get<std::string>().empty());
@@ -125,8 +130,7 @@ TEST_CASE("os.exec cancellation reaps the direct child even with closed streams"
         CHECK(waitpid(child, &status, WNOHANG) == -1);
         CHECK(errno == ECHILD);
     }
-    auto before = executor.execute(
-        {"before", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"wait"}}}}, &token);
+    auto before = executor.execute({"before", "os.exec", {{"command", fixture({"wait"})}}}, &token);
     CHECK(before.status == Status::Cancelled);
     std::filesystem::remove(ready);
 }
@@ -136,9 +140,7 @@ TEST_CASE("os.exec bounds final capture when a descendant holds stdout open") {
     loadTools(registry, TOOL_RESOURCE_ROOT);
     AllowAllSecurityPolicy policy;
     auto result = Executor(registry, policy)
-                      .execute({"descendant",
-                                "os.exec",
-                                {{"program", PROCESS_FIXTURE}, {"args", {"descendant"}}}});
+                      .execute({"descendant", "os.exec", {{"command", fixture({"descendant"})}}});
     REQUIRE(result.status == Status::Success);
     const auto child = static_cast<pid_t>(std::stoi(result.output.at("stdout").get<std::string>()));
 
@@ -173,8 +175,7 @@ TEST_CASE("os.exec policy denial and policy exceptions prevent process creation"
         }
     } policy;
 
-    Call call{
-        "denied", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"wait", ready.string()}}}};
+    Call call{"denied", "os.exec", {{"command", fixture({"wait", ready.string()})}}};
     CHECK(Executor(registry, policy).execute(call).status == Status::Denied);
     CHECK(policy.seen == call.arguments);
     CHECK_FALSE(std::filesystem::exists(ready));
@@ -189,8 +190,7 @@ TEST_CASE("os.exec bounds normalized UTF-8 and drains alternating streams") {
     AllowAllSecurityPolicy policy;
     Executor executor(registry, policy);
     auto invoke = [&](const char *mode) {
-        return executor.execute(
-            {"id", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {mode}}}});
+        return executor.execute({"id", "os.exec", {{"command", fixture({mode})}}});
     };
     auto cut = invoke("utf-cut");
     CHECK(cut.output.at("stdout").get<std::string>() == std::string(8191, 'x'));
@@ -226,20 +226,15 @@ TEST_CASE("os.exec inherits cwd environment and PATH without leaking descriptors
     } restore{saved};
 
     REQUIRE(setenv("OCTOPUS_EXEC_TEST", "inherited value", 1) == 0);
-    auto context = executor.execute(
-        {"context", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"context"}}}});
+    auto context = executor.execute({"context", "os.exec", {{"command", fixture({"context"})}}});
     CHECK(context.output.at("stdout") == std::filesystem::current_path().string());
     CHECK(context.output.at("stderr") == "inherited value");
-    CHECK(executor.execute({"path", "os.exec", {{"program", "printf"}, {"args", {"literal"}}}})
+    CHECK(executor.execute({"path", "os.exec", {{"command", "printf literal"}}})
               .output.at("stdout") == "literal");
-    CHECK(
-        executor.execute({"127", "os.exec", {{"program", "/bin/sh"}, {"args", {"-c", "exit 127"}}}})
-            .output.at("exit_code") == 127);
-    CHECK(executor
-              .execute({"permission",
-                        "os.exec",
-                        {{"program", "/dev/null"}, {"args", nlohmann::json::array()}}})
-              .status == Status::Failure);
+    CHECK(executor.execute({"127", "os.exec", {{"command", "exit 127"}}}).output.at("exit_code") ==
+          127);
+    CHECK(executor.execute({"permission", "os.exec", {{"command", "/dev/null"}}}).status ==
+          Status::Failure);
     auto countFds = [] {
         std::size_t count = 0;
         for (const auto &entry : std::filesystem::directory_iterator("/proc/self/fd")) {
@@ -250,8 +245,7 @@ TEST_CASE("os.exec inherits cwd environment and PATH without leaking descriptors
     };
     const auto before = countFds();
     for (int i = 0; i < 12; ++i) {
-        auto result = executor.execute(
-            {"repeat", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"pid"}}}});
+        auto result = executor.execute({"repeat", "os.exec", {{"command", fixture({"pid"})}}});
         REQUIRE(result.status == Status::Success);
         const auto child =
             static_cast<pid_t>(std::stoi(result.output.at("stdout").get<std::string>()));
@@ -279,10 +273,7 @@ TEST_CASE("os.exec reports pipe acquisition failure without leaking resources") 
     limited.rlim_cur = 3;
     REQUIRE(setrlimit(RLIMIT_NOFILE, &limited) == 0);
     auto failure =
-        Executor(registry, policy)
-            .execute({"no-fds",
-                      "os.exec",
-                      {{"program", PROCESS_FIXTURE}, {"args", nlohmann::json::array()}}});
+        Executor(registry, policy).execute({"no-fds", "os.exec", {{"command", fixture({})}}});
     CHECK(failure.status == Status::Failure);
     CHECK(failure.output.get<std::string>().find("pipe:") != std::string::npos);
 }
@@ -301,9 +292,8 @@ TEST_CASE("os.exec normalizes auxiliary descriptors when standard streams are cl
             try {
                 const auto result =
                     Executor(registry, policy)
-                        .execute({"closed",
-                                  "os.exec",
-                                  {{"program", PROCESS_FIXTURE}, {"args", {"argv", "literal"}}}});
+                        .execute(
+                            {"closed", "os.exec", {{"command", fixture({"argv", "literal"})}}});
                 _exit(result.status == Status::Failure &&
                               result.output.at("stdout") == "[literal]" &&
                               result.output.at("stderr") == "diagnostic"
@@ -346,7 +336,7 @@ TEST_CASE("os.exec cancellation terminates descendants in its process group") {
         Executor(registry, policy)
             .execute({"group",
                       "os.exec",
-                      {{"program", PROCESS_FIXTURE}, {"args", {"group", ready.string()}}}},
+                      {{"command", fixture({"group", ready.string()}).substr(5) + "; :"}}},
                      &token);
     REQUIRE(result.status == Status::Cancelled);
     std::ifstream input(ready);
@@ -362,8 +352,8 @@ TEST_CASE("os.exec cancellation terminates descendants in its process group") {
         ~Cleanup() { kill(pid, SIGKILL); }
     } cleanup{descendant};
 
-    auto stopped = [&] {
-        std::ifstream stat("/proc/" + std::to_string(descendant) + "/stat");
+    auto stopped = [](pid_t pid) {
+        std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
         std::string text;
         std::getline(stat, text);
         if (text.empty())
@@ -373,9 +363,11 @@ TEST_CASE("os.exec cancellation terminates descendants in its process group") {
                (text[end + 2] == 'Z' || text[end + 2] == 'X');
     };
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
-    while (!stopped() && std::chrono::steady_clock::now() < deadline)
+    while ((!stopped(direct) || !stopped(descendant)) &&
+           std::chrono::steady_clock::now() < deadline)
         std::this_thread::yield();
-    CHECK(stopped());
+    CHECK(stopped(direct));
+    CHECK(stopped(descendant));
     int status;
     CHECK(waitpid(direct, &status, WNOHANG) == -1);
     CHECK(errno == ECHILD);
@@ -413,8 +405,7 @@ TEST_CASE("os.exec emits live output before cancellation") {
 
     auto result =
         Executor(registry, policy)
-            .execute({"live", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"wait"}}}},
-                     &token, &observer);
+            .execute({"live", "os.exec", {{"command", fixture({"wait"})}}}, &token, &observer);
     CHECK(observer.got_output);
     CHECK(result.status == Status::Cancelled);
     CHECK_FALSE(result.output.at("stdout").get<std::string>().empty());
@@ -438,13 +429,57 @@ TEST_CASE("os.exec ignores exceptions from output observers") {
         void finished(const ActivityStart &, const Result &) override {}
     } observer;
 
-    auto result =
-        Executor(registry, policy)
-            .execute(
-                {"id", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {"argv", "literal"}}}},
-                nullptr, &observer);
+    auto result = Executor(registry, policy)
+                      .execute({"id", "os.exec", {{"command", fixture({"argv", "literal"})}}},
+                               nullptr, &observer);
     CHECK(observer.updates > 0);
     CHECK(result.status == Status::Failure);
     CHECK(result.output.at("exit_code") == 2);
     CHECK(result.output.at("stdout") == "[literal]");
+}
+
+TEST_CASE("os.exec executes one explicit shell command string") {
+    Registry registry;
+    loadTools(registry, TOOL_RESOURCE_ROOT);
+    AllowAllSecurityPolicy policy;
+    Executor executor(registry, policy);
+    const auto result = executor.execute(
+        {"shell", "os.exec", {{"command", "printf '%s|%s' 'a b' 'c\"d' | tr a-z A-Z"}}});
+    REQUIRE(result.status == Status::Success);
+    CHECK(result.output.at("stdout") == "A B|C\"D");
+    CHECK(result.output.at("exit_code") == 0);
+    CHECK(executor.execute({"bad", "os.exec", {{"command", ""}}}).status ==
+          Status::InvalidArguments);
+    CHECK(executor.execute({"bad", "os.exec", {{"command", std::string("x\0y", 3)}}}).status ==
+          Status::InvalidArguments);
+    CHECK(executor
+              .execute({"old", "os.exec", {{"program", "true"}, {"args", nlohmann::json::array()}}})
+              .status == Status::InvalidArguments);
+}
+
+TEST_CASE("os.exec supports shell redirection and defines whitespace-only commands") {
+    Registry registry;
+    loadTools(registry, TOOL_RESOURCE_ROOT);
+    AllowAllSecurityPolicy policy;
+    Executor executor(registry, policy);
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("octopus-shell-redirection-" + std::to_string(getpid()));
+
+    struct Cleanup {
+        std::filesystem::path path;
+
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
+    } cleanup{path};
+
+    const auto script =
+        "printf '%s' 'shell output' > " + quote(path.string()) + " && cat " + quote(path.string());
+    const auto result = executor.execute({"redirect", "os.exec", {{"command", script}}});
+    REQUIRE(result.status == Status::Success);
+    CHECK(result.output.at("stdout") == "shell output");
+    const auto whitespace = executor.execute({"space", "os.exec", {{"command", "   "}}});
+    CHECK(whitespace.status == Status::Success);
+    CHECK(whitespace.output.at("exit_code") == 0);
 }

@@ -226,13 +226,13 @@ TEST_CASE("Qwen3.5 compiler passes catalog and correlated history to template", 
 TEST_CASE("Qwen decodes typed parameters using the advertised catalog and preserves strings") {
     octopus::models::alibaba::qwen3_5::Qwen35ResponseParser parser;
     octopus::llm::RawCompletion raw;
-    raw.text = "<tool_call>\n<function=os.exec>\n<parameter=program>\n[123]\n</"
+    raw.text = "<tool_call>\n<function=misc.example>\n<parameter=program>\n[123]\n</"
                "parameter>\n<parameter=args>\n[\"a b; "
                "$HOME\",\"\"]\n</parameter>\n</function>\n</tool_call>";
     std::vector<octopus::tool::Definition> tools{
-        {"os",
-         "exec",
-         "exec",
+        {"misc",
+         "example",
+         "example",
          {{"type", "object"},
           {"properties",
            {{"program", {{"type", "string"}}},
