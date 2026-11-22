@@ -22,7 +22,7 @@ TEST_CASE("os.exec preserves literal argv separate streams and nonzero exit") {
             .execute({"process",
                       "os.exec",
                       {{"program", PROCESS_FIXTURE}, {"args", {"argv", "a b; $HOME", ""}}}});
-    REQUIRE(result.status == Status::Success);
+    REQUIRE(result.status == Status::Failure);
     CHECK(result.output.at("stdout") == "[a b; $HOME][]");
     CHECK(result.output.at("stderr") == "diagnostic");
     CHECK(result.output.at("exit_code") == 2);
@@ -38,9 +38,11 @@ TEST_CASE("os.exec observes EOF signals launch errors and rejects NUL") {
         return executor.execute(
             {"id", "os.exec", {{"program", PROCESS_FIXTURE}, {"args", {mode}}}});
     };
-    CHECK(invoke("stdin").output.at("exit_code") == 0);
+    auto success = invoke("stdin");
+    CHECK(success.status == Status::Success);
+    CHECK(success.output.at("exit_code") == 0);
     auto signalled = invoke("signal");
-    CHECK(signalled.status == Status::Success);
+    CHECK(signalled.status == Status::Failure);
     CHECK(signalled.output.at("exit_code").is_null());
     CHECK(signalled.output.at("signal") == SIGTERM);
     CHECK(executor
@@ -302,7 +304,7 @@ TEST_CASE("os.exec normalizes auxiliary descriptors when standard streams are cl
                         .execute({"closed",
                                   "os.exec",
                                   {{"program", PROCESS_FIXTURE}, {"args", {"argv", "literal"}}}});
-                _exit(result.status == Status::Success &&
+                _exit(result.status == Status::Failure &&
                               result.output.at("stdout") == "[literal]" &&
                               result.output.at("stderr") == "diagnostic"
                           ? 0

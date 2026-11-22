@@ -314,7 +314,10 @@ Outcome run(const CommandRequest &request, const core::CancellationToken *cancel
                                  {"capture_incomplete", incomplete}};
         std::string summary = WIFEXITED(status) ? "Exit " + std::to_string(WEXITSTATUS(status))
                                                 : "Signal " + std::to_string(WTERMSIG(status));
-        return {cancelled ? Status::Cancelled : Status::Success, std::move(result),
+        return {cancelled ? Status::Cancelled
+                          : (WIFEXITED(status) && WEXITSTATUS(status) == 0 ? Status::Success
+                                                                           : Status::Failure),
+                std::move(result),
                 std::move(summary)};
     } catch (...) {
         child.terminate();

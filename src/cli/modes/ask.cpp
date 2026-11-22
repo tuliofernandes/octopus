@@ -43,9 +43,9 @@ constexpr const char *kDeveloperPrompt =
     "Pipeline example: {\"program\":\"/bin/sh\",\"args\":[\"-c\",\"printf hello | head -c 5\"]}. "
     "Keep separate arguments in separate array elements; only the explicit shell example "
     "passes a shell command as one argument. "
-    "Use tool results as evidence. A tool status of success means the invocation completed, "
-    "not necessarily that the requested operation succeeded: inspect returned exit codes "
-    "and error output. A nonzero command exit code requires reviewing its diagnostics. "
+    "Use tool results as evidence. For os.exec, success means exit code zero; nonzero "
+    "exit and signal termination are failures. Inspect exit codes and diagnostics; stderr "
+    "alone does not indicate failure. "
     "If a command fails, revise your approach for the local "
     "operating system or explain the limitation instead of repeating the same failed call. "
     "Once you have enough information, answer the user.";

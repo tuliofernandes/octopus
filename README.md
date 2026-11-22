@@ -244,9 +244,9 @@ Handlers return JSON output and an operational status. Chat records the result
 once as `{"status":"success","output":...}` with the correlated tool-call ID.
 For `os.exec`, output is an object containing nullable `exit_code` and `signal`,
 `stdout`, `stderr`, `stdout_truncated`, `stderr_truncated` and
-`capture_incomplete`. Nonzero exit and signal termination are successfully
-observed executions, rather than tool failures. Spawn/I/O errors are failures;
-cancellation returns `cancelled` with partial output after process cleanup.
+`capture_incomplete`. Exit code zero is success; nonzero exit, signal termination
+and spawn/I/O errors are failures. Stderr alone does not indicate failure.
+Cancellation returns `cancelled` with partial output after process cleanup.
 
 Retention is bounded during capture to 8,192 bytes and 200 lines per stream.
 A final unterminated line counts as a line. Exact limits alone do not imply
@@ -290,7 +290,7 @@ The catalog explicitly requires `args: []` for programs without arguments.
 Parameter descriptions and Draft-07 `examples` demonstrate an executable with
 separate arguments and an explicit shell pipeline. The developer prompt also
 gives direct/pipeline formatting examples and asks the model to inspect command
-exit codes and error output even when tool status is `success`. It prefers
+exit codes and diagnostics when a command fails. It prefers
 local files/interfaces for machine facts, distinguishes a local interface IP
 from a public-IP lookup, and asks for concise answers with a compact default
 process table. These instructions guide the model; they do not split arguments,
@@ -354,8 +354,8 @@ Tool records (`event: tool_result`) include `call_id`, `tool`, `arguments`,
 `status`, `output` and `duration_ms`. Duration comes from the executor and is
 null when the handler was never started.
 For `os.exec`, `output` includes the command's exit code, stdout and stderr.
-Tool status `success` means execution was observed; a nonzero `exit_code` still
-means the command failed. Diagnostics are off unless the value is exactly `1`,
+Tool status `success` means the command exited with code zero; nonzero exits
+and signals are failures. Diagnostics are off unless the value is exactly `1`,
 replace the transient spinner while enabled, and do not enter model history or
 change tool execution. Records are emitted after each outcome; this is a small
 chat diagnostic switch, not a raw inference trace or an execution timeout.
