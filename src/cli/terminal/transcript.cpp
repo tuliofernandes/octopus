@@ -82,7 +82,7 @@ void TranscriptRenderer::updateActivity(std::string_view label) {
     if (spinner_stop_requested_)
         return;
     activity_label_ = std::move(text);
-    writeActivityLocked((capabilities_.utf8 ? "\xE2\xA0\x8B " : "| ") + activity_label_, false);
+    writeActivityLocked((capabilities_.utf8 ? "\xE2\xA0\x8B • " : "| * ") + activity_label_, false);
 }
 
 void TranscriptRenderer::updateActivityDetail(std::string_view stream, std::string_view text) {
@@ -129,29 +129,36 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     if (spinner_stop_requested_ || !activity_visible_)
         return;
     const auto width = currentWidth();
-    if (width && *width >= 4) {
-        std::size_t offset = 0;
-        while (offset < activity_label_.size()) {
-            const auto begin = offset;
-            std::size_t cells = 0;
-            while (offset < activity_label_.size()) {
-                const auto decoded = cli_detail::decodeCodePoint(activity_label_, offset);
-                const auto count = cli_detail::terminalCellWidth(decoded.value);
-                if (cells + count >= *width)
-                    break;
-                cells += count;
-                offset += decoded.bytes;
-            }
-            if (offset == begin)
+    if (!width || *width < 4)
+        return;
+
+    const auto completed = (capabilities_.utf8 ? "• " : "* ") + activity_label_ + "...     " + text;
+    clearActivityLocked();
+    std::string output = "\n";
+    std::size_t offset = 0;
+    while (offset < completed.size()) {
+        const auto begin = offset;
+        std::size_t cells = 0;
+        while (offset < completed.size()) {
+            const auto decoded = cli_detail::decodeCodePoint(completed, offset);
+            const auto count = cli_detail::terminalCellWidth(decoded.value);
+            if (cells + count >= *width)
                 break;
-            writeActivityLocked(std::string_view(activity_label_).substr(begin, offset - begin),
-                                true);
+            cells += count;
+            offset += decoded.bytes;
         }
+        if (offset == begin)
+            break;
+        if (capabilities_.sgr_attributes)
+            output += error && capabilities_.color ? "\x1b[31m" : "\x1b[2m";
+        output.append(completed, begin, offset - begin);
+        if (capabilities_.sgr_attributes)
+            output += "\x1b[0m";
+        output += "\n";
     }
+    out_.write(output.data(), static_cast<std::streamsize>(output.size()));
+    out_.flush();
     activity_label_.clear();
-    activity_error_ = error;
-    writeActivityLocked(text, true);
-    activity_error_ = false;
     {
         std::lock_guard<std::mutex> detail_lock(detail_mutex_);
         detail_tail_.clear();
@@ -274,8 +281,8 @@ void TranscriptRenderer::writeActivityLocked(std::string_view text, bool permane
             output += "\r\x1b[2K\x1b[1A";
     }
     output += "\r\x1b[2K";
-    if (capabilities_.sgr_attributes && (spinner_thread_.joinable() || activity_error_))
-        output += activity_error_ && capabilities_.color ? "\x1b[31m" : "\x1b[2m";
+    if (capabilities_.sgr_attributes && spinner_thread_.joinable())
+        output += "\x1b[2m";
     output += clip(std::string(text)) + "\x1b[0m";
     detail_rows_ = 0;
     if (!permanent && !detail_disabled_ && *width >= 20) {
@@ -356,12 +363,12 @@ void TranscriptRenderer::runSpinner() noexcept {
         try {
             if (capabilities_.utf8) {
                 writeActivityLocked(std::string(kUtf8Frames[frame % kUtf8Frames.size()]) +
-                                        (activity_label_.empty() ? "" : " " + activity_label_),
+                                        (activity_label_.empty() ? "" : " • " + activity_label_),
                                     false);
                 frame = (frame + 1) % kUtf8Frames.size();
             } else {
                 writeActivityLocked(std::string(kAsciiFrames[frame % kAsciiFrames.size()]) +
-                                        (activity_label_.empty() ? "" : " " + activity_label_),
+                                        (activity_label_.empty() ? "" : " * " + activity_label_),
                                     false);
                 frame = (frame + 1) % kAsciiFrames.size();
             }

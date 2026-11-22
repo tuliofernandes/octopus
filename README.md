@@ -271,9 +271,11 @@ Every dispatched handler receives executor-measured, optional steady-clock
 duration, including handler failures and cancellation. Rejections before
 handler entry have no duration. Optional synchronous activity observers receive
 correlated start, detail and end events; their exceptions and descriptor errors
-cannot change operational results. The CLI shows a muted action and target,
-then retains the full action and target with a `Done`, `Error` or `Cancelled`
-line and duration. Long actions wrap to the terminal width. While
+cannot change operational results. The CLI retains a muted bullet, action and
+target followed by the elapsed time for success. Failures show the complete
+command in red when color is supported and end with `Error` instead of a
+duration; cancellation remains explicit. Long actions wrap to the terminal
+width. While
 `os.exec` runs, a bounded output area shows up to two labeled tail lines. The
 renderer sanitizes controls and clips by terminal cells. Details are cleared
 at completion; resizing abandons multiline redraw and falls back to a single

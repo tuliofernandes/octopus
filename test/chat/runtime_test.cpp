@@ -48,7 +48,7 @@ class Backend : public octopus::llm::InferenceBackend {
 };
 
 /* Interpret the cursor and erase operations used by the transcript renderer. */
-std::string visibleTranscript(const std::string &output) {
+std::string visibleTranscript(const std::string &output, const std::string &separator = {}) {
     std::vector<std::string> rows(1);
     std::size_t row = 0, column = 0;
     for (std::size_t i = 0; i < output.size(); ++i) {
@@ -76,7 +76,7 @@ std::string visibleTranscript(const std::string &output) {
     }
     std::string result;
     for (const auto &line : rows)
-        result += line;
+        result += line + separator;
     return result;
 }
 
@@ -402,13 +402,17 @@ TEST_CASE("CLI presents generic tool activity summaries without adding them to h
     presentation.capabilities.interactive_session = true;
     presentation.capabilities.cursor_control = true;
     presentation.capabilities.erase_line = true;
+    presentation.capabilities.sgr_attributes = true;
+    presentation.capabilities.utf8 = true;
     presentation.capabilities.columns = 80;
     std::istringstream in("call\n");
     std::ostringstream out, err;
     CHECK(octopus::runCliChat({}, llm, in, out, err, presentation, &chat).exit_code == 0);
-    CHECK(out.str().find("Running example") != std::string::npos);
-    CHECK(out.str().find("Done. ") != std::string::npos);
-    CHECK(out.str().find("ms") != std::string::npos);
+    const auto screen = visibleTranscript(out.str(), "\n");
+    CHECK(screen.find("\n• Running example...     ") != std::string::npos);
+    CHECK(screen.find("ms.\n\ndone") != std::string::npos);
+    CHECK(screen.find("Done") == std::string::npos);
+    CHECK(out.str().find("\x1b[2m• Running example") != std::string::npos);
     for (const auto &message : chat.history().messages) {
         CHECK(message.content.find("Running example") == std::string::npos);
         CHECK(message.content.find("Exit 2") == std::string::npos);
@@ -582,7 +586,7 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {});
     octopus::ChatPresentation presentation;
-    presentation.capabilities = {true, true, true, false, false, false, 30};
+    presentation.capabilities = {true, true, true, true, true, false, 30};
     std::istringstream input("call\n");
     std::ostringstream output, errors;
     REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
@@ -590,7 +594,38 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
     const auto screen = visibleTranscript(output.str());
     CHECK(screen.find("Running \"/bin/echo\" \"a long argument that crosses a narrow terminal\" "
                       "\"last-argument\"") != std::string::npos);
-    CHECK(screen.find("Done.") != std::string::npos);
+    CHECK(screen.find("Done") == std::string::npos);
+    CHECK(screen.find("* Running \"/bin/echo\"") != std::string::npos);
+    CHECK(screen.find("...     ") != std::string::npos);
     CHECK(screen.find("Running \"/bin/sh\" \"-c\" \"exit 2\"") != std::string::npos);
-    CHECK(screen.find("Error.") != std::string::npos);
+    CHECK(screen.find("Errordone") != std::string::npos);
+    CHECK(output.str().find("\x1b[31m* Running \"/bin/sh\"") != std::string::npos);
+}
+
+TEST_CASE("cancelled tool activity keeps its command and cancellation status") {
+    Compiler compiler;
+    Parser parser;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    REQUIRE(registry.add(
+        {"misc", "hello", "hello", {{"type", "object"}}, {}},
+        [](const auto &, const auto *) {
+            return octopus::tool::Outcome{octopus::tool::Status::Cancelled, "partial"};
+        },
+        validateEmpty,
+        [](const auto &) { return octopus::tool::ActivityDescriptor{"Running", "example"}; }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    octopus::ChatPresentation presentation;
+    presentation.capabilities = {true, true, true, true, true, false, 80};
+    std::istringstream input("call\n");
+    std::ostringstream output, errors;
+    REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
+            0);
+    const auto screen = visibleTranscript(output.str());
+    CHECK(screen.find("* Running example...     Cancelled") != std::string::npos);
+    CHECK(screen.find("Error") == std::string::npos);
 }

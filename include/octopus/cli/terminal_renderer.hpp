@@ -149,7 +149,6 @@ class TranscriptRenderer final {
     std::size_t detail_rows_ = 0;
     std::optional<std::size_t> detail_width_;
     bool detail_disabled_ = false;
-    bool activity_error_ = false;
 };
 
 } /* namespace octopus */

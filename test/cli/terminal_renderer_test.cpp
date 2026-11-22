@@ -613,7 +613,7 @@ TEST_CASE("spinner clips multibyte labels at terminal cell boundaries") {
     capabilities.columns = 30;
     octopus::TranscriptRenderer renderer(output, capabilities, {}, std::chrono::hours{1});
     renderer.startSpinner();
-    renderer.updateActivity(std::string(22, 'x') + "界界界界");
+    renderer.updateActivity(std::string(20, 'x') + "界界界界");
     renderer.stopSpinner();
     CHECK(output.str().find("...") != std::string::npos);
     CHECK(output.str().find("界") != std::string::npos);
@@ -704,4 +704,28 @@ TEST_CASE("activity output updates do not wait for a slow terminal") {
     renderer.stopSpinner();
     CHECK(blocked);
     CHECK(status == std::future_status::ready);
+}
+
+TEST_CASE("tool error remains readable without terminal colors") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, false, false, 80};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.startSpinner();
+    renderer.updateActivity("Running command");
+    renderer.finishActivity("Error", true);
+    renderer.stopSpinner();
+    CHECK(out.str().find("* Running command...     Error") != std::string::npos);
+    CHECK(out.str().find("\x1b[31m") == std::string::npos);
+}
+
+TEST_CASE("tool error colors the complete command line and resets styling") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, true, true, true, true, false, 80};
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.startSpinner();
+    renderer.updateActivity("Running command");
+    renderer.finishActivity("Error", true);
+    renderer.renderAssistant("answer");
+    CHECK(out.str().find("\x1b[31m* Running command...     Error\x1b[0m\n") != std::string::npos);
+    CHECK(out.str().find("answer") != std::string::npos);
 }
