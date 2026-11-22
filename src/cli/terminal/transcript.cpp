@@ -81,8 +81,12 @@ void TranscriptRenderer::updateActivity(std::string_view label) {
     std::lock_guard<std::mutex> lock(output_mutex_);
     if (spinner_stop_requested_)
         return;
+    if (activity_label_.empty() && activity_visible_) {
+        clearActivityLocked();
+        out_.put('\n');
+    }
     activity_label_ = std::move(text);
-    writeActivityLocked((capabilities_.utf8 ? "\xE2\xA0\x8B • " : "| * ") + activity_label_, false);
+    writeActivityLocked((capabilities_.utf8 ? "• " : "* ") + activity_label_, false);
 }
 
 void TranscriptRenderer::updateActivityDetail(std::string_view stream, std::string_view text) {
@@ -132,9 +136,9 @@ void TranscriptRenderer::finishActivity(std::string_view label, bool error) {
     if (!width || *width < 4)
         return;
 
-    const auto completed = (capabilities_.utf8 ? "• " : "* ") + activity_label_ + "...     " + text;
+    const auto completed = (capabilities_.utf8 ? "• " : "* ") + activity_label_ + "     " + text;
     clearActivityLocked();
-    std::string output = "\n";
+    std::string output;
     std::size_t offset = 0;
     while (offset < completed.size()) {
         const auto begin = offset;
@@ -361,15 +365,13 @@ void TranscriptRenderer::runSpinner() noexcept {
             break;
         }
         try {
-            if (capabilities_.utf8) {
-                writeActivityLocked(std::string(kUtf8Frames[frame % kUtf8Frames.size()]) +
-                                        (activity_label_.empty() ? "" : " • " + activity_label_),
-                                    false);
+            if (!activity_label_.empty()) {
+                writeActivityLocked((capabilities_.utf8 ? "• " : "* ") + activity_label_, false);
+            } else if (capabilities_.utf8) {
+                writeActivityLocked(kUtf8Frames[frame % kUtf8Frames.size()], false);
                 frame = (frame + 1) % kUtf8Frames.size();
             } else {
-                writeActivityLocked(std::string(kAsciiFrames[frame % kAsciiFrames.size()]) +
-                                        (activity_label_.empty() ? "" : " * " + activity_label_),
-                                    false);
+                writeActivityLocked(kAsciiFrames[frame % kAsciiFrames.size()], false);
                 frame = (frame + 1) % kAsciiFrames.size();
             }
         } catch (...) {

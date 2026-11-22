@@ -47,19 +47,17 @@ class ToolActivity final : public tool::ActivityObserver {
     }
 
     void finished(const tool::ActivityStart &, const tool::Result &result) override {
-        std::string text = result.status == tool::Status::Success     ? ""
-                           : result.status == tool::Status::Cancelled ? "Cancelled"
-                                                                      : "Error";
         const bool failed =
             result.status != tool::Status::Success && result.status != tool::Status::Cancelled;
-        if (result.duration && !failed) {
-            if (!text.empty())
-                text += " ";
+        std::string text;
+        if (result.status == tool::Status::Cancelled)
+            text = "Cancelled ";
+        if (result.duration)
             text += std::to_string(
                         std::chrono::duration_cast<std::chrono::milliseconds>(*result.duration)
                             .count()) +
-                    "ms.";
-        }
+                    "ms";
+        text += failed ? (text.empty() ? "error." : ", error.") : ".";
         renderer_.finishActivity(text, failed);
     }
 

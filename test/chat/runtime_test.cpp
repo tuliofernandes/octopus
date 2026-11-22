@@ -1,10 +1,14 @@
 #include "octopus/chat/runtime.hpp"
 #include "octopus/cli/chat.hpp"
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <condition_variable>
 #include <cstdlib>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -409,7 +413,7 @@ TEST_CASE("CLI presents generic tool activity summaries without adding them to h
     std::ostringstream out, err;
     CHECK(octopus::runCliChat({}, llm, in, out, err, presentation, &chat).exit_code == 0);
     const auto screen = visibleTranscript(out.str(), "\n");
-    CHECK(screen.find("\n• Running example...     ") != std::string::npos);
+    CHECK(screen.find("\n• Running example     ") != std::string::npos);
     CHECK(screen.find("ms.\n\ndone") != std::string::npos);
     CHECK(screen.find("Done") == std::string::npos);
     CHECK(out.str().find("\x1b[2m• Running example") != std::string::npos);
@@ -571,7 +575,7 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
                        "os.exec",
                        {{"program", "/bin/echo"},
                         {"args",
-                         {"a long argument that crosses a narrow terminal", "last-argument"}}}},
+                         {"a long argument that crosses a narrow terminal", "last-\"argument"}}}},
                       {"", "os.exec", {{"program", "/bin/sh"}, {"args", {"-c", "exit 2"}}}}}});
             return octopus::llm::ParseResult::success({completion.text});
         }
@@ -592,14 +596,14 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
     REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
             0);
     const auto screen = visibleTranscript(output.str());
-    CHECK(screen.find("Running \"/bin/echo\" \"a long argument that crosses a narrow terminal\" "
-                      "\"last-argument\"") != std::string::npos);
+    CHECK(screen.find("Running /bin/echo a long argument that crosses a narrow terminal "
+                      "last-\"argument") != std::string::npos);
     CHECK(screen.find("Done") == std::string::npos);
-    CHECK(screen.find("* Running \"/bin/echo\"") != std::string::npos);
-    CHECK(screen.find("...     ") != std::string::npos);
-    CHECK(screen.find("Running \"/bin/sh\" \"-c\" \"exit 2\"") != std::string::npos);
-    CHECK(screen.find("Errordone") != std::string::npos);
-    CHECK(output.str().find("\x1b[31m* Running \"/bin/sh\"") != std::string::npos);
+    CHECK(screen.find("* Running /bin/echo") != std::string::npos);
+    CHECK(screen.find("...     ") == std::string::npos);
+    CHECK(screen.find("Running /bin/sh -c exit 2") != std::string::npos);
+    CHECK(screen.find("ms, error.done") != std::string::npos);
+    CHECK(output.str().find("\x1b[31m* Running /bin/sh") != std::string::npos);
 }
 
 TEST_CASE("cancelled tool activity keeps its command and cancellation status") {
@@ -626,6 +630,98 @@ TEST_CASE("cancelled tool activity keeps its command and cancellation status") {
     REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
             0);
     const auto screen = visibleTranscript(output.str());
-    CHECK(screen.find("* Running example...     Cancelled") != std::string::npos);
-    CHECK(screen.find("Error") == std::string::npos);
+    CHECK(screen.find("* Running example     Cancelled") != std::string::npos);
+    CHECK(screen.find("error") == std::string::npos);
+}
+
+TEST_CASE("chat flushes the command preview before a running process finishes") {
+    Compiler compiler;
+
+    class ExecParser : public octopus::llm::AssistantResponseParser {
+      public:
+        octopus::llm::ParseResult
+        parse(const octopus::llm::RawCompletion &completion) const override {
+            if (completion.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "os.exec", {{"program", "/bin/sh"}, {"args", {"-c", "sleep 2"}}}}}});
+            return octopus::llm::ParseResult::success({completion.text});
+        }
+    } parser;
+
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    octopus::tool::loadTools(registry, TOOL_RESOURCE_ROOT);
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    octopus::ChatPresentation presentation;
+    presentation.capabilities = {true, true, true, true, true, false, 80};
+
+    struct Buffer : std::streambuf {
+        std::mutex mutex;
+        std::condition_variable ready;
+        std::string bytes;
+        int flushes = 0;
+
+        std::streamsize xsputn(const char *data, std::streamsize size) override {
+            std::lock_guard<std::mutex> lock(mutex);
+            bytes.append(data, static_cast<std::size_t>(size));
+            return size;
+        }
+
+        int_type overflow(int_type c) override {
+            if (!traits_type::eq_int_type(c, traits_type::eof())) {
+                std::lock_guard<std::mutex> lock(mutex);
+                bytes.push_back(traits_type::to_char_type(c));
+            }
+            return c;
+        }
+
+        int sync() override {
+            std::lock_guard<std::mutex> lock(mutex);
+            ++flushes;
+            ready.notify_all();
+            return 0;
+        }
+    } buffer;
+
+    std::ostream output(&buffer);
+    std::istringstream input("call\n");
+    std::ostringstream errors;
+    std::atomic<bool> completed{false};
+    std::thread worker([&] {
+        octopus::runCliChat({}, llm, input, output, errors, presentation, &chat);
+        completed = true;
+    });
+    bool started = false, running = false;
+    std::string screen, started_rows, started_bytes;
+    {
+        std::unique_lock<std::mutex> lock(buffer.mutex);
+        started = buffer.ready.wait_for(lock, std::chrono::seconds{3}, [&] {
+            return buffer.flushes &&
+                   visibleTranscript(buffer.bytes).find("* Running /bin/sh -c sleep 2") !=
+                       std::string::npos;
+        });
+        running = !completed.load();
+        screen = visibleTranscript(buffer.bytes);
+        started_rows = visibleTranscript(buffer.bytes, "\n");
+        started_bytes = buffer.bytes;
+    }
+    worker.join();
+    std::string final_rows;
+    {
+        std::lock_guard<std::mutex> lock(buffer.mutex);
+        final_rows = visibleTranscript(buffer.bytes, "\n");
+    }
+    CHECK(started);
+    CHECK(running);
+    CHECK(screen.find("* Running /bin/sh -c sleep 2") != std::string::npos);
+    CHECK(screen.find("ms") == std::string::npos);
+    CHECK(screen.find("error") == std::string::npos);
+    CHECK(started_bytes.find("\x1b[2m* Running /bin/sh -c sleep 2") != std::string::npos);
+    CHECK(started_rows.find("\n* Running /bin/sh -c sleep 2") != std::string::npos);
+    CHECK(final_rows.find("\n* Running /bin/sh -c sleep 2     ") != std::string::npos);
+    CHECK(final_rows.find("ms.\n") != std::string::npos);
 }

@@ -712,9 +712,9 @@ TEST_CASE("tool error remains readable without terminal colors") {
     octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
     renderer.startSpinner();
     renderer.updateActivity("Running command");
-    renderer.finishActivity("Error", true);
+    renderer.finishActivity("23ms, error.", true);
     renderer.stopSpinner();
-    CHECK(out.str().find("* Running command...     Error") != std::string::npos);
+    CHECK(out.str().find("* Running command     23ms, error.") != std::string::npos);
     CHECK(out.str().find("\x1b[31m") == std::string::npos);
 }
 
@@ -724,8 +724,9 @@ TEST_CASE("tool error colors the complete command line and resets styling") {
     octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
     renderer.startSpinner();
     renderer.updateActivity("Running command");
-    renderer.finishActivity("Error", true);
+    renderer.finishActivity("23ms, error.", true);
     renderer.renderAssistant("answer");
-    CHECK(out.str().find("\x1b[31m* Running command...     Error\x1b[0m\n") != std::string::npos);
+    CHECK(out.str().find("\x1b[31m* Running command     23ms, error.\x1b[0m\n") !=
+          std::string::npos);
     CHECK(out.str().find("answer") != std::string::npos);
 }

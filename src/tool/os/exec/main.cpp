@@ -21,9 +21,11 @@ octopus::tool::Outcome execute(const nlohmann::json &args,
 }
 
 octopus::tool::ActivityDescriptor label(const nlohmann::json &args) {
-    std::string text = args.at("program").dump();
-    for (const auto &arg : args.at("args"))
-        text += " " + arg.dump();
+    std::string text = args.at("program").get<std::string>();
+    for (const auto &arg : args.at("args")) {
+        const auto value = arg.get<std::string>();
+        text += " " + (value.empty() ? std::string("<empty>") : value);
+    }
     return {"Running", std::move(text)};
 }
 
