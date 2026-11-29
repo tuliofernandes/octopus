@@ -219,19 +219,26 @@ runtime backend selector.
 
 ## Tools
 
-The independent `octopus_tool` library discovers version-1 JSON manifests under
+The independent `octopus_tool` library discovers version-2 JSON manifests under
 category/name directories and loads adjacent native `tool` modules. Modules use
-ABI v3 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
+ABI v4 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
 earlier ABIs are rejected and all distributed modules must be rebuilt together.
 Modules are trusted code loaded into the Octopus process.
 
-Manifest envelopes reject unknown fields. Parameter schemas use Draft-07,
+Manifest v2 requires `output_schema` and rejects unknown fields; version 1 is
+rejected. Argument and output schemas use Draft-07,
 validated against the embedded metaschema and compiled through Conan
 `json-schema-validator/2.4.0`, retaining `nlohmann_json/3.11.3`. Missing `$schema`
 means Draft-07; other declared dialects and unresolved external references are
 rejected. Internal references work. `format` is annotation-only and defaults
-are not applied. Registry dispatch validates the schema, then module semantics,
+are not applied. Arguments must use an object schema; output may use any JSON
+type. Registry dispatch validates the schema, then optional module semantics,
 then consults the mandatory security policy before invoking the handler.
+The module table requires `execute` and optionally provides `label` and
+`validate_semantics`; the executor validates every returned output before it
+is observed. Output validation failure is a contract violation and does not
+roll back or retry effects already performed. Cancellation remains cooperative
+while the handler runs.
 
 `misc.hello_world` accepts an empty object and retains its greeting/random-number
 text. `os.exec` accepts one required nonempty shell command string:
@@ -247,8 +254,18 @@ receives EOF from `/dev/null` on stdin. Stdout/stderr use separate pipes drained
 together with `poll`; neither stream is interactive. This contract replaces
 `program`/`args` and does not accept the previous format.
 
-Handlers return JSON output and an operational status. Chat records the result
-once as `{"status":"success","output":...}` with the correlated tool-call ID.
+Handlers return success, domain failure or cancellation with optional output.
+Success requires output; failure or cancellation may retain validated partial
+output. `resultPayload` builds the common JSON envelope for chat and other
+clients; a success is `{"status":"success","output":...}`. Error outcomes
+contain `error` with `code`, `message`, and optional `details`; `output` is
+omitted when unavailable, distinct from a JSON null output. Common errors are
+created centrally with fixed codes and messages. A tool defines domain errors
+with a suffix and message; the executor validates and prefixes its identity
+(e.g. `os.exec.nonzero_exit`). IDs remain correlated by the surrounding call.
+The executor preserves a cancellation even if its partial payload violates the
+schema, discarding that payload and reporting `contract_violation`.
+Modules are trusted native code: schema validation is not isolation.
 For `os.exec`, output is an object containing nullable `exit_code` and `signal`,
 `stdout`, `stderr`, `stdout_truncated`, `stderr_truncated` and
 `capture_incomplete`. Exit code zero is success; nonzero exit, signal termination

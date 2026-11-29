@@ -1,8 +1,16 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "hello_world",
   "category": "misc",
   "description": "Returns a greeting followed by a random integer from 1000 to 99999.",
-  "parameters": {"type": "object", "properties": {}, "additionalProperties": false},
-  "permissions": []
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "permissions": [],
+  "output_schema": {
+    "type": "string",
+    "pattern": "^Hello, world! Random number [0-9]+$"
+  }
 }

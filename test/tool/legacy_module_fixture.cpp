@@ -6,7 +6,7 @@
 namespace {
 
 struct LegacyModule {
-    unsigned version = 2;
+    unsigned version = 3;
     std::string (*validate)(const nlohmann::json &) = nullptr;
     std::string (*execute)(const nlohmann::json &,
                            const octopus::core::CancellationToken *) = nullptr;

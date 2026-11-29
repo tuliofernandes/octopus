@@ -1,8 +1,8 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "category": "os",
   "name": "exec",
-  "description": "Executes a complete command string using /bin/sh -c. Shell syntax, pipes and redirection are active. Inherits cwd and environment, receives EOF on stdin, and returns bounded stdout/stderr. Success means the shell exited with code 0; nonzero exit, signal termination and launch errors are failures. Review output.exit_code, output.signal and diagnostics; stderr alone does not mean failure.",
+  "description": "Executes a complete command string using /bin/sh -c. Shell syntax, pipes and redirection are active. Inherits cwd and environment, receives EOF on stdin, and returns bounded stdout/stderr. Success means the shell exited with code 0; nonzero exit, signal termination and launch errors are failures. When output is present, review output.exit_code and output.signal; failures include an error diagnostic; stderr alone does not mean failure.",
   "parameters": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
@@ -10,16 +10,69 @@
       "command": {
         "type": "string",
         "minLength": 1,
-        "description": "Complete non-empty /bin/sh command. Quote arguments as needed; pipes and redirection use shell syntax."
+        "description": "Complete non-empty /bin/sh command. Quote arguments as needed; pipes and redirection use shell syntax.",
+        "not": {
+          "pattern": "\\u0000"
+        }
       }
     },
-    "required": ["command"],
+    "required": [
+      "command"
+    ],
     "additionalProperties": false,
     "examples": [
-      {"command": "id"},
-      {"command": "ps aux --sort=-%mem | head -n 11"},
-      {"command": "printf '%s\\n' 'hello world'"}
+      {
+        "command": "id"
+      },
+      {
+        "command": "ps aux --sort=-%mem | head -n 11"
+      },
+      {
+        "command": "printf '%s\\n' 'hello world'"
+      }
     ]
   },
-  "permissions": []
+  "permissions": [],
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "exit_code": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "signal": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "stdout": {
+        "type": "string"
+      },
+      "stderr": {
+        "type": "string"
+      },
+      "stdout_truncated": {
+        "type": "boolean"
+      },
+      "stderr_truncated": {
+        "type": "boolean"
+      },
+      "capture_incomplete": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "exit_code",
+      "signal",
+      "stdout",
+      "stderr",
+      "stdout_truncated",
+      "stderr_truncated",
+      "capture_incomplete"
+    ],
+    "additionalProperties": false
+  }
 }

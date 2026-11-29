@@ -5,29 +5,6 @@
 
 namespace octopus::chat {
 
-namespace {
-
-const char *statusName(tool::Status status) {
-    switch (status) {
-    case tool::Status::Success:
-        return "success";
-    case tool::Status::UnknownTool:
-        return "unknown_tool";
-    case tool::Status::InvalidArguments:
-        return "invalid_arguments";
-    case tool::Status::Denied:
-        return "denied";
-    case tool::Status::Failure:
-        return "failure";
-    case tool::Status::Cancelled:
-        return "cancelled";
-    }
-
-    return "failure";
-}
-
-} /* namespace */
-
 TurnResult Runtime::turn(const std::string &text, const core::CancellationToken *cancellation,
                          llm::CompletionSink *sink, tool::ActivityObserver *observer,
                          const ToolTrace &trace, const GenerationTrace &generation_trace) {
@@ -130,8 +107,10 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
          */
         bool cancelled = false;
         for (const auto &call : response.tool_calls) {
-            auto result = cancelled ? tool::Result{call.id, tool::Status::Cancelled, "cancelled"}
-                                    : executor_.execute(call, cancellation, observer);
+            auto result = cancelled
+                              ? tool::Result{call.id, tool::Status::Cancelled, std::nullopt,
+                                             tool::Error::common(tool::CommonError::Cancelled)}
+                              : executor_.execute(call, cancellation, observer);
             cancelled = cancelled || result.status == tool::Status::Cancelled;
 
             /**
@@ -145,10 +124,9 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
              *   content: {"status":"success", "output":"Hello, world! Random number 12345"}
              * Here content is a JSON-encoded string; the template determines
              * its final representation in the next prompt. A failure uses the
-             * same fields with a different status and diagnostic output.
+             * a structured error for failures and optional partial output.
              */
-            nlohmann::json payload = {{"status", statusName(result.status)},
-                                      {"output", result.output}};
+            const auto payload = tool::resultPayload(result);
             const auto encoded =
                 payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
             if (trace) {

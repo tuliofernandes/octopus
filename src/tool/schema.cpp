@@ -6,8 +6,9 @@
 
 namespace octopus::tool {
 
-ArgumentValidator compileSchema(const nlohmann::json &schema) {
-    if (!schema.is_object() || schema.value("type", nlohmann::json()) != "object")
+ArgumentValidator compileSchema(const nlohmann::json &schema, bool require_object) {
+    if (!schema.is_object() ||
+        (require_object && schema.value("type", nlohmann::json()) != "object"))
         throw std::runtime_error("parameters must be an object schema");
     if (schema.contains("$schema") &&
         schema.at("$schema") != "http://json-schema.org/draft-07/schema#")
@@ -33,14 +34,16 @@ void validateManifestEnvelope(const nlohmann::json &manifest) {
     static const nlohmann::json schema = {
         {"type", "object"},
         {"properties",
-         {{"schema_version", {{"type", "integer"}, {"const", 1}}},
+         {{"schema_version", {{"type", "integer"}, {"const", 2}}},
           {"category", {{"type", "string"}}},
           {"name", {{"type", "string"}}},
           {"description", {{"type", "string"}, {"minLength", 1}}},
           {"parameters", {{"type", "object"}}},
-          {"permissions", {{"type", "array"}, {"items", {{"type", "string"}}}}}}},
+          {"permissions", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+          {"output_schema", {{"type", "object"}}}}},
         {"required",
-         {"schema_version", "category", "name", "description", "parameters", "permissions"}},
+         {"schema_version", "category", "name", "description", "parameters", "permissions",
+          "output_schema"}},
         {"additionalProperties", false}};
     const auto diagnostic = compileSchema(schema)(manifest);
     if (!diagnostic.empty())

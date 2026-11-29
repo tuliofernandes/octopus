@@ -208,7 +208,8 @@ TEST_CASE("Qwen3.5 compiler passes catalog and correlated history to template", 
     const nlohmann::json schema = {{"type", "object"},
                                    {"properties", nlohmann::json::object()},
                                    {"additionalProperties", false}};
-    conversation.tools.push_back({"misc", "hello_world", "greeting", schema, {}});
+    conversation.tools.push_back(
+        {"misc", "hello_world", "greeting", schema, {}, {{"type", "string"}}});
     conversation.messages.push_back({octopus::llm::Role::Assistant,
                                      "",
                                      {{"one", "misc.hello_world", nlohmann::json::object()}},
@@ -237,7 +238,8 @@ TEST_CASE("Qwen decodes typed parameters using the advertised catalog and preser
           {"properties",
            {{"program", {{"type", "string"}}},
             {"args", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}},
-         {}}};
+         {},
+         {{"type", "string"}}}};
     auto result = parser.parse(raw, tools);
     REQUIRE(result.hasValue());
     const auto &args = result.value().tool_calls.at(0).arguments;

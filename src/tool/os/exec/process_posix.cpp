@@ -10,6 +10,7 @@
 #include <spawn.h>
 #include <stdexcept>
 #include <sys/wait.h>
+#include <system_error>
 #include <unistd.h>
 #include <utility>
 
@@ -21,7 +22,7 @@ namespace {
 
 void check(int error, const char *operation) {
     if (error)
-        throw std::runtime_error(std::string(operation) + ": " + std::strerror(error));
+        throw std::system_error(error, std::generic_category(), operation);
 }
 
 class Fd {
@@ -294,7 +295,7 @@ Outcome run(const CommandRequest &request, const core::CancellationToken *cancel
                 check(errno, "poll");
             for (int i = 0; i < 2; ++i) {
                 if (descriptors[i].revents & POLLNVAL)
-                    throw std::runtime_error("poll: invalid descriptor");
+                    throw std::system_error(EBADF, std::generic_category(), "poll");
                 if (descriptors[i].revents & (POLLIN | POLLHUP | POLLERR))
                     drain(i, 16384);
             }
@@ -318,10 +319,16 @@ Outcome run(const CommandRequest &request, const core::CancellationToken *cancel
                                  {"capture_incomplete", incomplete}};
         std::string summary = WIFEXITED(status) ? "Exit " + std::to_string(WEXITSTATUS(status))
                                                 : "Signal " + std::to_string(WTERMSIG(status));
-        return {cancelled ? Status::Cancelled
-                          : (WIFEXITED(status) && WEXITSTATUS(status) == 0 ? Status::Success
-                                                                           : Status::Failure),
-                std::move(result), std::move(summary)};
+        if (cancelled)
+            return Outcome::cancelled(std::move(result), std::move(summary));
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+            return Outcome::success(std::move(result), std::move(summary));
+        auto domain_error =
+            DomainError::make(WIFEXITED(status) ? "nonzero_exit" : "signalled",
+                              WIFEXITED(status) ? "Command exited with a nonzero status"
+                                                : "Command terminated by a signal",
+                              summary);
+        return Outcome::failure(std::move(domain_error), std::move(result), std::move(summary));
     } catch (...) {
         child.terminate();
         output[0].reset();

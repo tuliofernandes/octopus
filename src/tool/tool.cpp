@@ -9,6 +9,41 @@
 
 namespace octopus::tool {
 
+namespace {
+
+const char *statusName(Status status) {
+    switch (status) {
+    case Status::Success:
+        return "success";
+    case Status::UnknownTool:
+        return "unknown_tool";
+    case Status::InvalidArguments:
+        return "invalid_arguments";
+    case Status::Denied:
+        return "denied";
+    case Status::Failure:
+        return "failure";
+    case Status::Cancelled:
+        return "cancelled";
+    }
+
+    return "failure";
+}
+
+} /* namespace */
+
+nlohmann::json resultPayload(const Result &result) {
+    nlohmann::json payload = {{"status", statusName(result.status)}};
+    if (result.output)
+        payload["output"] = *result.output;
+    if (result.error) {
+        payload["error"] = {{"code", result.error->code}, {"message", result.error->message}};
+        if (result.error->details)
+            payload["error"]["details"] = *result.error->details;
+    }
+    return payload;
+}
+
 bool Registry::add(Definition definition, Handler handler, ArgumentValidator validator,
                    ActivityLabel label) {
     if (!handler)
@@ -24,25 +59,26 @@ bool Registry::add(Definition definition, Handler handler, ArgumentValidator val
 bool Registry::addProgressive(Definition definition, ProgressHandler handler,
                               ArgumentValidator validator, ActivityLabel label) {
     static const std::regex identifier("[a-z][a-z0-9_]*");
-    if (!handler || !validator || !std::regex_match(definition.category, identifier) ||
+    if (!handler || !std::regex_match(definition.category, identifier) ||
         !std::regex_match(definition.name, identifier) || definition.description.empty() ||
         !definition.parameters.is_object() ||
         definition.parameters.value("type", nlohmann::json()) != "object")
         return false;
     try {
         auto generic = compileSchema(definition.parameters);
+        auto output = compileSchema(definition.output_schema, false);
         validator = [generic, semantic = std::move(validator)](const auto &args) {
             auto diagnostic = generic(args);
-            return diagnostic.empty() ? semantic(args) : diagnostic;
+            return diagnostic.empty() && semantic ? semantic(args) : diagnostic;
         };
+        const auto identity = definition.identity();
+        return entries_
+            .emplace(identity, Entry{std::move(definition), std::move(handler),
+                                     std::move(validator), std::move(output), std::move(label)})
+            .second;
     } catch (const std::exception &) {
         return false;
     }
-    const auto identity = definition.identity();
-    return entries_
-        .emplace(identity, Entry{std::move(definition), std::move(handler), std::move(validator),
-                                 std::move(label)})
-        .second;
 }
 
 const Entry *Registry::find(const std::string &identity) const {
@@ -57,26 +93,46 @@ std::vector<Definition> Registry::definitions() const {
     return definitions;
 }
 
+Error Error::common(CommonError error, std::optional<std::string> details) {
+    switch (error) {
+    case CommonError::UnknownTool:
+        return {"unknown_tool", "Unknown tool", std::move(details)};
+    case CommonError::InvalidArguments:
+        return {"invalid_arguments", "Invalid tool arguments", std::move(details)};
+    case CommonError::PermissionDenied:
+        return {"permission_denied", "Tool permission denied", std::move(details)};
+    case CommonError::Cancelled:
+        return {"cancelled", "Tool execution cancelled", std::move(details)};
+    case CommonError::ContractViolation:
+        return {"contract_violation", "Tool contract violation", std::move(details)};
+    case CommonError::InternalError:
+        return {"internal_error", "Internal tool error", std::move(details)};
+    }
+    throw std::logic_error("unknown common error");
+}
+
 Result Executor::execute(const Call &call, const core::CancellationToken *cancellation,
                          ActivityObserver *observer) const {
+    auto common = [&](Status status, CommonError error,
+                      std::optional<std::string> details = std::nullopt) {
+        return Result{call.id, status, std::nullopt, Error::common(error, std::move(details))};
+    };
     const auto *entry = registry_.find(call.identity);
     if (!entry)
-        return {call.id, Status::UnknownTool, "unknown tool"};
+        return common(Status::UnknownTool, CommonError::UnknownTool);
     if (cancellation && cancellation->isCancellationRequested())
-        return {call.id, Status::Cancelled, "cancelled"};
-    /**
-     * The registry composes schema and semantic validation. Authorization
-     * follows both checks and precedes handler activity and execution.
-     */
+        return common(Status::Cancelled, CommonError::Cancelled);
     try {
         auto diagnostic = entry->validator(call.arguments);
         if (!diagnostic.empty())
-            return {call.id, Status::InvalidArguments, std::move(diagnostic)};
+            return common(Status::InvalidArguments, CommonError::InvalidArguments,
+                          std::move(diagnostic));
         auto decision = policy_.authorize(entry->definition, call);
         if (!decision.allowed)
-            return {call.id, Status::Denied, std::move(decision.reason)};
+            return common(Status::Denied, CommonError::PermissionDenied,
+                          std::move(decision.reason));
         if (cancellation && cancellation->isCancellationRequested())
-            return {call.id, Status::Cancelled, "cancelled"};
+            return common(Status::Cancelled, CommonError::Cancelled);
         ActivityStart event{call.id, call.identity, {"Running", call.identity}};
         try {
             if (entry->label)
@@ -107,20 +163,54 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
             }
         } sink(observer, event);
 
-        Result result{call.id, Status::Failure, "handler failed"};
+        Result result = common(Status::Failure, CommonError::InternalError);
         const auto start = std::chrono::steady_clock::now();
         try {
             auto outcome = entry->handler(call.arguments, cancellation, observer ? &sink : nullptr);
             result.duration = std::chrono::steady_clock::now() - start;
-            result.status = outcome.status;
-            result.output = std::move(outcome.output);
             result.summary = std::move(outcome.summary);
+            const bool cancelled = outcome.status == HandlerStatus::Cancelled;
+            const bool valid_status = outcome.status == HandlerStatus::Success ||
+                                      outcome.status == HandlerStatus::Failure || cancelled;
+            std::string violation;
+            if (!valid_status)
+                violation = "invalid handler status";
+            else if (outcome.status == HandlerStatus::Success && (!outcome.output || outcome.error))
+                violation = "success requires output and no error";
+            else if (outcome.status == HandlerStatus::Failure && !outcome.error)
+                violation = "failure requires a domain error";
+            else if (cancelled && outcome.error)
+                violation = "cancelled outcome cannot include a domain error";
+            else if (outcome.error &&
+                     (!std::regex_match(outcome.error->code, std::regex("[a-z][a-z0-9_]*")) ||
+                      outcome.error->message.empty()))
+                violation = "invalid domain error";
+            else if (outcome.output)
+                violation = entry->output_validator(*outcome.output);
+            if (!violation.empty()) {
+                result.status = cancelled ? Status::Cancelled : Status::Failure;
+                result.error = Error::common(CommonError::ContractViolation, std::move(violation));
+            } else {
+                result.output = std::move(outcome.output);
+                if (cancelled) {
+                    result.status = Status::Cancelled;
+                    result.error = Error::common(CommonError::Cancelled);
+                } else if (outcome.status == HandlerStatus::Failure) {
+                    result.status = Status::Failure;
+                    result.error =
+                        Error{call.identity + "." + outcome.error->code,
+                              std::move(outcome.error->message), std::move(outcome.error->details)};
+                } else {
+                    result.status = Status::Success;
+                    result.error = std::nullopt;
+                }
+            }
         } catch (const std::exception &error) {
             result.duration = std::chrono::steady_clock::now() - start;
-            result.output = error.what();
+            result.error = Error::common(CommonError::InternalError, error.what());
         } catch (...) {
             result.duration = std::chrono::steady_clock::now() - start;
-            result.output = "unknown handler exception";
+            result.error = Error::common(CommonError::InternalError);
         }
         if (observer) {
             try {
@@ -130,9 +220,9 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
         }
         return result;
     } catch (const std::exception &error) {
-        return {call.id, Status::Failure, error.what()};
+        return common(Status::Failure, CommonError::InternalError, error.what());
     } catch (...) {
-        return {call.id, Status::Failure, "unknown tool execution exception"};
+        return common(Status::Failure, CommonError::InternalError);
     }
 }
 

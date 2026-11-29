@@ -10,7 +10,8 @@ TEST_CASE("executor measures handler duration without an observer") {
     Registry registry;
     const nlohmann::json schema = {{"type", "object"}};
     REQUIRE(registry.add(
-        {"test", "timed", "timed", schema, {}}, [](const auto &, const auto *) { return "ok"; },
+        {"test", "timed", "timed", schema, {}, nlohmann::json::object()},
+        [](const auto &, const auto *) { return Outcome::success("ok"); },
         [](const auto &) { return std::string{}; }));
     AllowAllSecurityPolicy policy;
     Executor executor(registry, policy);
@@ -25,12 +26,12 @@ TEST_CASE("activity events correlate outcomes and isolate presentation exception
     Registry registry;
     int calls = 0;
     REQUIRE(registry.add(
-        {"test", "activity", "activity", {{"type", "object"}}, {}},
+        {"test", "activity", "activity", {{"type", "object"}}, {}, nlohmann::json::object()},
         [&](const auto &, const auto *) -> Outcome {
             ++calls;
             if (calls == 2)
                 throw std::runtime_error("failed");
-            return {Status::Cancelled, "partial", "Stopped"};
+            return Outcome::cancelled("partial", "Stopped");
         },
         [](const auto &) { return std::string{}; },
         [](const auto &) { return ActivityDescriptor{"Reading", "/tmp/example"}; }));
@@ -74,8 +75,9 @@ TEST_CASE("activity events correlate outcomes and isolate presentation exception
 TEST_CASE("activity falls back to identity when label generation throws") {
     Registry registry;
     REQUIRE(registry.add(
-        {"test", "fallback", "fallback", {{"type", "object"}}, {}},
-        [](const auto &, const auto *) { return "ok"; }, [](const auto &) { return std::string{}; },
+        {"test", "fallback", "fallback", {{"type", "object"}}, {}, nlohmann::json::object()},
+        [](const auto &, const auto *) { return Outcome::success("ok"); },
+        [](const auto &) { return std::string{}; },
         [](const auto &) -> ActivityDescriptor { throw std::runtime_error("label"); }));
 
     struct Observer : ActivityObserver {
@@ -96,8 +98,8 @@ TEST_CASE("activity falls back to identity when label generation throws") {
 TEST_CASE("executor turns nonstandard policy exceptions into structured failure") {
     Registry registry;
     REQUIRE(registry.add(
-        {"test", "throwing", "test", {{"type", "object"}}, {}},
-        [](const auto &, const auto *) { return "unused"; },
+        {"test", "throwing", "test", {{"type", "object"}}, {}, nlohmann::json::object()},
+        [](const auto &, const auto *) { return Outcome::success("unused"); },
         [](const auto &) { return std::string{}; }));
 
     struct Policy : SecurityPolicy {
@@ -110,13 +112,13 @@ TEST_CASE("executor turns nonstandard policy exceptions into structured failure"
         Executor(registry, policy).execute({"call-1", "test.throwing", nlohmann::json::object()});
     CHECK(result.call_id == "call-1");
     CHECK(result.status == Status::Failure);
-    CHECK(result.output == "unknown tool execution exception");
+    CHECK(result.error->code == "internal_error");
 }
 
 TEST_CASE("nonstandard handler exceptions retain duration and finished activity") {
     Registry registry;
     REQUIRE(registry.add(
-        {"test", "throwing", "test", {{"type", "object"}}, {}},
+        {"test", "throwing", "test", {{"type", "object"}}, {}, nlohmann::json::object()},
         [](const auto &, const auto *) -> Outcome { throw 42; },
         [](const auto &) { return std::string{}; }));
 
@@ -138,7 +140,7 @@ TEST_CASE("nonstandard handler exceptions retain duration and finished activity"
             .execute({"call-1", "test.throwing", nlohmann::json::object()}, nullptr, &observer);
     CHECK(result.status == Status::Failure);
     CHECK(result.duration.has_value());
-    CHECK(result.output == "unknown handler exception");
+    CHECK(result.error->code == "internal_error");
     CHECK(observer.starts == 1);
     CHECK(observer.finishes == 1);
 }

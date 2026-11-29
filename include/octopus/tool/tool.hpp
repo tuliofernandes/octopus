@@ -18,6 +18,7 @@ struct Definition {
     std::string category, name, description;
     nlohmann::json parameters;
     std::vector<std::string> permissions;
+    nlohmann::json output_schema;
 
     std::string identity() const { return category + "." + name; }
 };
@@ -31,17 +32,53 @@ struct Call {
 };
 enum class Status { Success, UnknownTool, InvalidArguments, Denied, Failure, Cancelled };
 
+enum class HandlerStatus { Success, Failure, Cancelled };
+enum class CommonError {
+    UnknownTool,
+    InvalidArguments,
+    PermissionDenied,
+    Cancelled,
+    ContractViolation,
+    InternalError
+};
+
+struct Error {
+    std::string code, message;
+    std::optional<std::string> details;
+    static Error common(CommonError error, std::optional<std::string> details = std::nullopt);
+};
+
+struct DomainError {
+    /* The executor prefixes this code suffix with the registered tool identity. */
+    std::string code, message;
+    std::optional<std::string> details;
+
+    static DomainError make(std::string code, std::string message,
+                            std::optional<std::string> details = std::nullopt) {
+        return {std::move(code), std::move(message), std::move(details)};
+    }
+};
+
 struct Outcome {
-    Status status;
-    nlohmann::json output;
+    HandlerStatus status;
+    std::optional<nlohmann::json> output;
+    std::optional<DomainError> error;
     std::optional<std::string> summary;
 
-    Outcome(Status status, nlohmann::json output, std::optional<std::string> summary = std::nullopt)
-        : status(status), output(std::move(output)), summary(std::move(summary)) {}
+    static Outcome success(nlohmann::json output,
+                           std::optional<std::string> summary = std::nullopt) {
+        return {HandlerStatus::Success, std::move(output), std::nullopt, std::move(summary)};
+    }
 
-    Outcome(std::string text) : Outcome(Status::Success, std::move(text)) {}
+    static Outcome failure(DomainError error, std::optional<nlohmann::json> output = std::nullopt,
+                           std::optional<std::string> summary = std::nullopt) {
+        return {HandlerStatus::Failure, std::move(output), std::move(error), std::move(summary)};
+    }
 
-    Outcome(const char *text) : Outcome(std::string(text)) {}
+    static Outcome cancelled(std::optional<nlohmann::json> output = std::nullopt,
+                             std::optional<std::string> summary = std::nullopt) {
+        return {HandlerStatus::Cancelled, std::move(output), std::nullopt, std::move(summary)};
+    }
 };
 
 using ActivityLabel = std::function<ActivityDescriptor(const nlohmann::json &)>;
@@ -49,10 +86,15 @@ using ActivityLabel = std::function<ActivityDescriptor(const nlohmann::json &)>;
 struct Result {
     std::string call_id;
     Status status;
-    nlohmann::json output;
+    /* An absent output differs from an explicitly returned JSON null. */
+    std::optional<nlohmann::json> output;
+    std::optional<Error> error;
     std::optional<std::chrono::steady_clock::duration> duration = std::nullopt;
     std::optional<std::string> summary = std::nullopt;
 };
+
+/* Serialize status, output and error; correlation and presentation metadata stay outside. */
+nlohmann::json resultPayload(const Result &result);
 
 using Handler = std::function<Outcome(const nlohmann::json &, const core::CancellationToken *)>;
 using ProgressHandler =
@@ -64,15 +106,16 @@ struct Entry {
     Definition definition;
     ProgressHandler handler;
     ArgumentValidator validator;
+    ArgumentValidator output_validator;
     ActivityLabel label;
 };
 
 class Registry {
   public:
-    bool add(Definition definition, Handler handler, ArgumentValidator validator,
+    bool add(Definition definition, Handler handler, ArgumentValidator validator = {},
              ActivityLabel label = {});
-    bool addProgressive(Definition definition, ProgressHandler handler, ArgumentValidator validator,
-                        ActivityLabel label = {});
+    bool addProgressive(Definition definition, ProgressHandler handler,
+                        ArgumentValidator validator = {}, ActivityLabel label = {});
     const Entry *find(const std::string &identity) const;
     std::vector<Definition> definitions() const;
 

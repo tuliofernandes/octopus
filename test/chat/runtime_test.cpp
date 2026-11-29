@@ -106,11 +106,10 @@ TEST_CASE("chat executes one call and passes its correlated result to the next "
                                    {"properties", nlohmann::json::object()},
                                    {"additionalProperties", false}};
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", schema, {}},
+        {"misc", "hello", "hello", schema, {}, {{"type", "object"}}},
         [&](const auto &, const auto *) {
             ++executed;
-            return octopus::tool::Outcome{octopus::tool::Status::Success,
-                                          nlohmann::json{{"text", "hello result"}}};
+            return octopus::tool::Outcome::success(nlohmann::json{{"text", "hello result"}});
         },
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -123,7 +122,10 @@ TEST_CASE("chat executes one call and passes its correlated result to the next "
     const auto &messages = compiler.requests[1].messages;
     REQUIRE(messages.size() == 3);
     CHECK(messages[1].tool_calls[0].id == messages[2].tool_call_id);
-    CHECK(nlohmann::json::parse(messages[2].content).at("output").at("text") == "hello result");
+    const auto payload = nlohmann::json::parse(messages[2].content);
+    CHECK(payload.at("status") == "success");
+    CHECK(payload.at("output").at("text") == "hello result");
+    CHECK_FALSE(payload.contains("error"));
     CHECK(executed == 1);
     const auto previous_id = messages[2].tool_call_id;
     auto later = chat.turn("follow up", nullptr);
@@ -132,6 +134,31 @@ TEST_CASE("chat executes one call and passes its correlated result to the next "
     CHECK(compiler.requests[2].messages.size() == 5);
     CHECK(compiler.requests[2].messages[2].tool_call_id == previous_id);
     CHECK(compiler.requests[2].messages[3].content == "done");
+}
+
+TEST_CASE("chat serializes a null payload distinctly from an absent output") {
+    Compiler compiler;
+    Parser parser;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    REQUIRE(registry.add(
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "null"}}},
+        [](const auto &, const auto *) { return octopus::tool::Outcome::success(nullptr); }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    REQUIRE(chat.turn("call", nullptr).hasValue());
+    REQUIRE(compiler.requests.size() == 2);
+    const auto &messages = compiler.requests[1].messages;
+    REQUIRE(messages.size() == 3);
+    const auto payload = nlohmann::json::parse(messages[2].content);
+    CHECK(payload.at("status") == "success");
+    REQUIRE(payload.contains("output"));
+    CHECK(payload.at("output").is_null());
+    CHECK_FALSE(payload.contains("error"));
+    CHECK(messages[1].tool_calls[0].id == messages[2].tool_call_id);
 }
 
 TEST_CASE("chat stops repeated tool calls at the configured round limit") {
@@ -158,10 +185,10 @@ TEST_CASE("chat stops repeated tool calls at the configured round limit") {
                                    {"additionalProperties", false}};
     int executions = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", schema, {}},
+        {"misc", "hello", "hello", schema, {}, {{"type", "string"}}},
         [&](const auto &, const auto *) {
             ++executions;
-            return "ok";
+            return octopus::tool::Outcome::success("ok");
         },
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -202,11 +229,11 @@ TEST_CASE("chat preserves completed results and cancels later calls") {
                                    {"additionalProperties", false}};
     int executions = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", schema, {}},
+        {"misc", "hello", "hello", schema, {}, {{"type", "string"}}},
         [&](const auto &, const auto *) {
             ++executions;
             token.cancelled = true;
-            return "completed";
+            return octopus::tool::Outcome::success("completed");
         },
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -221,7 +248,11 @@ TEST_CASE("chat preserves completed results and cancels later calls") {
     const auto &history = chat.history().messages;
     REQUIRE(history.size() == 4);
     CHECK(history[2].content.find("completed") != std::string::npos);
-    CHECK(history[3].content.find("cancelled") != std::string::npos);
+    const auto cancelled = nlohmann::json::parse(history[3].content);
+    CHECK(cancelled.at("status") == "cancelled");
+    CHECK(cancelled.at("error").at("code") == "cancelled");
+    CHECK(cancelled.at("error").at("message") == "Tool execution cancelled");
+    CHECK_FALSE(cancelled.contains("output"));
     CHECK(history[1].tool_calls[0].id == history[2].tool_call_id);
     CHECK(history[1].tool_calls[1].id == history[3].tool_call_id);
     token.cancelled = false;
@@ -263,10 +294,10 @@ TEST_CASE("rejected calls return correlated outcomes for the model") {
                                    {"additionalProperties", false}};
     int executions = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", schema, {}},
+        {"misc", "hello", "hello", schema, {}, {{"type", "string"}}},
         [&](const auto &, const auto *) {
             ++executions;
-            return "bad";
+            return octopus::tool::Outcome::success("bad");
         },
         validateEmpty));
     octopus::tool::Executor executor(registry, deny);
@@ -276,9 +307,23 @@ TEST_CASE("rejected calls return correlated outcomes for the model") {
     REQUIRE(compiler.requests.size() == 2);
     const auto &messages = compiler.requests[1].messages;
     REQUIRE(messages.size() == 5);
-    CHECK(messages[2].content.find("unknown_tool") != std::string::npos);
-    CHECK(messages[3].content.find("invalid_arguments") != std::string::npos);
-    CHECK(messages[4].content.find("no permission") != std::string::npos);
+    const auto unknown = nlohmann::json::parse(messages[2].content);
+    const auto invalid = nlohmann::json::parse(messages[3].content);
+    const auto denied = nlohmann::json::parse(messages[4].content);
+    CHECK(unknown.at("status") == "unknown_tool");
+    CHECK(unknown.at("error").at("code") == "unknown_tool");
+    CHECK(unknown.at("error").at("message") == "Unknown tool");
+    CHECK_FALSE(unknown.contains("output"));
+    CHECK(invalid.at("status") == "invalid_arguments");
+    CHECK(invalid.at("error").at("code") == "invalid_arguments");
+    CHECK(invalid.at("error").at("message") == "Invalid tool arguments");
+    CHECK(invalid.at("error").contains("details"));
+    CHECK_FALSE(invalid.contains("output"));
+    CHECK(denied.at("status") == "denied");
+    CHECK(denied.at("error").at("code") == "permission_denied");
+    CHECK(denied.at("error").at("message") == "Tool permission denied");
+    CHECK(denied.at("error").at("details") == "no permission");
+    CHECK_FALSE(denied.contains("output"));
     CHECK(executions == 0);
     for (std::size_t i = 0; i < 3; ++i)
         CHECK(messages[1].tool_calls[i].id == messages[2 + i].tool_call_id);
@@ -306,8 +351,11 @@ TEST_CASE("chat executes multiple calls serially and correlates their results") 
                                    {"additionalProperties", false}};
     int executions = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", schema, {}},
-        [&](const auto &, const auto *) { return std::to_string(++executions); }, validateEmpty));
+        {"misc", "hello", "hello", schema, {}, {{"type", "string"}}},
+        [&](const auto &, const auto *) {
+            return octopus::tool::Outcome::success(std::to_string(++executions));
+        },
+        validateEmpty));
     octopus::tool::AllowAllSecurityPolicy allow;
     octopus::tool::Executor executor(registry, allow);
     octopus::chat::Runtime chat(llm, registry, executor, {});
@@ -332,7 +380,8 @@ TEST_CASE("CLI chat renders final text without leaking tool protocol") {
                                    {"properties", nlohmann::json::object()},
                                    {"additionalProperties", false}};
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", schema, {}}, [](const auto &, const auto *) { return "hidden"; },
+        {"misc", "hello", "hello", schema, {}, {{"type", "string"}}},
+        [](const auto &, const auto *) { return octopus::tool::Outcome::success("hidden"); },
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy allow;
     octopus::tool::Executor executor(registry, allow);
@@ -405,9 +454,9 @@ TEST_CASE("CLI presents generic tool activity summaries without adding them to h
     octopus::llm::Runtime llm(model, backend);
     octopus::tool::Registry registry;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", {{"type", "object"}}, {}},
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
         [](const auto &, const auto *) {
-            return octopus::tool::Outcome{octopus::tool::Status::Success, "hidden", "Exit 2"};
+            return octopus::tool::Outcome::success("hidden", "Exit 2");
         },
         validateEmpty,
         [](const auto &) { return octopus::tool::ActivityDescriptor{"Running", "example"}; }));
@@ -469,11 +518,15 @@ TEST_CASE("CLI opt-in tool debug traces rejected and executed calls without chan
         octopus::llm::Runtime llm(model, backend);
         octopus::tool::Registry registry;
         REQUIRE(registry.add(
-            {"misc", "hello", "hello", {{"type", "object"}, {"additionalProperties", false}}, {}},
+            {"misc",
+             "hello",
+             "hello",
+             {{"type", "object"}, {"additionalProperties", false}},
+             {},
+             {{"type", "object"}}},
             [](const auto &, const auto *) {
-                return octopus::tool::Outcome{
-                    octopus::tool::Status::Success,
-                    nlohmann::json{{"exit_code", 2}, {"stderr", "bad option\n"}}};
+                return octopus::tool::Outcome::success(
+                    nlohmann::json{{"exit_code", 2}, {"stderr", "bad option\n"}});
             },
             validateEmpty));
         octopus::tool::AllowAllSecurityPolicy policy;
@@ -501,6 +554,8 @@ TEST_CASE("CLI opt-in tool debug traces rejected and executed calls without chan
         auto rejected = nlohmann::json::parse(line);
         CHECK(rejected.at("duration_ms").is_null());
         CHECK(rejected.at("status") == "invalid_arguments");
+        CHECK(rejected.at("error").at("code") == "invalid_arguments");
+        CHECK_FALSE(rejected.contains("output"));
         CHECK(rejected.at("arguments").at("extra") == true);
         REQUIRE(static_cast<bool>(std::getline(records, line)));
         auto executed = nlohmann::json::parse(line);
@@ -627,10 +682,8 @@ TEST_CASE("cancelled tool activity keeps its command and cancellation status") {
     octopus::llm::Runtime llm(model, backend);
     octopus::tool::Registry registry;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", {{"type", "object"}}, {}},
-        [](const auto &, const auto *) {
-            return octopus::tool::Outcome{octopus::tool::Status::Cancelled, "partial"};
-        },
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+        [](const auto &, const auto *) { return octopus::tool::Outcome::cancelled("partial"); },
         validateEmpty,
         [](const auto &) { return octopus::tool::ActivityDescriptor{"Running", "example"}; }));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -887,10 +940,10 @@ TEST_CASE("CLI recovers from a tool round limit and accepts the next question") 
     octopus::tool::Registry registry;
     int executions = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", {{"type", "object"}}, {}},
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
         [&](const auto &, const auto *) {
             ++executions;
-            return "ok";
+            return octopus::tool::Outcome::success("ok");
         },
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -1016,12 +1069,12 @@ TEST_CASE("safe replay bounds repeated synthetic package inspection and preserve
     octopus::tool::Registry registry;
     int executions = 0;
     REQUIRE(registry.add(
-        {"os", "exec", "synthetic inspection", {{"type", "object"}}, {}},
+        {"os", "exec", "synthetic inspection", {{"type", "object"}}, {}, {{"type", "object"}}},
         [&](const nlohmann::json &args, const auto *) -> octopus::tool::Outcome {
             ++executions;
             CHECK(args.at("command") == "dpkg -S screenfetch");
-            return {octopus::tool::Status::Success,
-                    {{"stdout", "screenfetch: /usr/bin/screenfetch\n"}, {"exit_code", 0}}};
+            return octopus::tool::Outcome::success(nlohmann::json{
+                {"stdout", "screenfetch: /usr/bin/screenfetch\n"}, {"exit_code", 0}});
         },
         [](const auto &) { return std::string{}; }));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -1081,10 +1134,10 @@ TEST_CASE("protocol interruption retains accepted tool results for the next turn
     octopus::tool::Registry registry;
     int calls = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", {{"type", "object"}}, {}},
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
         [&](const auto &, const auto *) {
             ++calls;
-            return "executed";
+            return octopus::tool::Outcome::success("executed");
         },
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -1122,10 +1175,10 @@ TEST_CASE("round budget counts a batch once and rejects the next batch") {
     octopus::tool::Registry registry;
     int calls = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", {{"type", "object"}}, {}},
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
         [&](const auto &, const auto *) {
             ++calls;
-            return "ok";
+            return octopus::tool::Outcome::success("ok");
         },
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -1147,8 +1200,11 @@ TEST_CASE("invalid UTF-8 from a tool cannot break correlated result serializatio
     octopus::llm::Runtime llm(model, backend);
     octopus::tool::Registry registry;
     REQUIRE(registry.add(
-        {"misc", "hello", "hello", {{"type", "object"}}, {}},
-        [](const auto &, const auto *) { return std::string("a\xff", 2); }, validateEmpty));
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+        [](const auto &, const auto *) {
+            return octopus::tool::Outcome::success(std::string("a\xff", 2));
+        },
+        validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {});

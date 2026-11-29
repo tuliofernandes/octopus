@@ -39,10 +39,10 @@ TEST_CASE("os.exec preserves shell quoting separate streams and nonzero exit") {
         Executor(registry, policy)
             .execute({"process", "os.exec", {{"command", fixture({"argv", "a b; $HOME", ""})}}});
     REQUIRE(result.status == Status::Failure);
-    CHECK(result.output.at("stdout") == "[a b; $HOME][]");
-    CHECK(result.output.at("stderr") == "diagnostic");
-    CHECK(result.output.at("exit_code") == 2);
-    CHECK(result.output.at("signal").is_null());
+    CHECK(result.output->at("stdout") == "[a b; $HOME][]");
+    CHECK(result.output->at("stderr") == "diagnostic");
+    CHECK(result.output->at("exit_code") == 2);
+    CHECK(result.output->at("signal").is_null());
 }
 
 TEST_CASE("os.exec observes EOF signals missing commands and rejects NUL") {
@@ -55,16 +55,16 @@ TEST_CASE("os.exec observes EOF signals missing commands and rejects NUL") {
     };
     auto success = invoke("stdin");
     CHECK(success.status == Status::Success);
-    CHECK(success.output.at("exit_code") == 0);
+    CHECK(success.output->at("exit_code") == 0);
     auto signalled = invoke("signal");
     CHECK(signalled.status == Status::Failure);
-    CHECK(signalled.output.at("exit_code").is_null());
-    CHECK(signalled.output.at("signal") == SIGTERM);
+    CHECK(signalled.output->at("exit_code").is_null());
+    CHECK(signalled.output->at("signal") == SIGTERM);
     const auto missing =
         executor.execute({"id", "os.exec", {{"command", "/nonexistent/octopus-test"}}});
     CHECK(missing.status == Status::Failure);
-    CHECK(missing.output.at("exit_code") == 127);
-    CHECK_FALSE(missing.output.at("stderr").get<std::string>().empty());
+    CHECK(missing.output->at("exit_code") == 127);
+    CHECK_FALSE(missing.output->at("stderr").get<std::string>().empty());
     CHECK(executor.execute({"id", "os.exec", {{"command", std::string("x\0y", 3)}}}).status ==
           Status::InvalidArguments);
 }
@@ -79,22 +79,23 @@ TEST_CASE("os.exec drains volume while retaining independent bounded prefixes") 
     };
     auto volume = invoke({"volume"});
     REQUIRE(volume.status == Status::Success);
-    CHECK(volume.output.at("exit_code") == 0);
+    CHECK(volume.output->at("exit_code") == 0);
     for (const auto *stream : {"stdout", "stderr"}) {
-        CHECK(volume.output.at(stream).get<std::string>().size() == 8192);
-        CHECK(volume.output.at(std::string(stream) + "_truncated") == true);
+        CHECK(volume.output->at(stream).get<std::string>().size() == 8192);
+        CHECK(volume.output->at(std::string(stream) + "_truncated") == true);
     }
     auto exact = invoke({"bytes", "8192"});
-    CHECK(exact.output.at("stdout_truncated") == false);
+    CHECK(exact.output->at("stdout_truncated") == false);
     auto extra = invoke({"bytes", "8193"});
-    CHECK(extra.output.at("stdout_truncated") == true);
+    CHECK(extra.output->at("stdout_truncated") == true);
     auto lines = invoke({"lines", "201"});
-    CHECK(lines.output.at("stdout").get<std::string>().size() == 400);
-    CHECK(lines.output.at("stdout_truncated") == true);
-    CHECK(invoke({"lines", "200"}).output.at("stdout_truncated") == false);
+    CHECK(lines.output->at("stdout").get<std::string>().size() == 400);
+    CHECK(lines.output->at("stdout_truncated") == true);
+    CHECK(invoke({"lines", "200"}).output->at("stdout_truncated") == false);
     auto invalid = invoke({"invalid"});
-    CHECK_NOTHROW(invalid.output.dump());
-    CHECK(invalid.output.at("stdout").get<std::string>().find("\xef\xbf\xbd") != std::string::npos);
+    CHECK_NOTHROW(invalid.output->dump());
+    CHECK(invalid.output->at("stdout").get<std::string>().find("\xef\xbf\xbd") !=
+          std::string::npos);
 }
 
 TEST_CASE("os.exec cancellation reaps the direct child even with closed streams") {
@@ -120,8 +121,8 @@ TEST_CASE("os.exec cancellation reaps the direct child even with closed streams"
         auto result = executor.execute(
             {"cancel", "os.exec", {{"command", fixture({mode, ready.string()})}}}, &token);
         REQUIRE(result.status == Status::Cancelled);
-        CHECK(result.output.at("signal") == SIGKILL);
-        CHECK_FALSE(result.output.at("stdout").get<std::string>().empty());
+        CHECK(result.output->at("signal") == SIGKILL);
+        CHECK_FALSE(result.output->at("stdout").get<std::string>().empty());
         std::ifstream input(ready);
         pid_t child = 0;
         input >> child;
@@ -142,7 +143,8 @@ TEST_CASE("os.exec bounds final capture when a descendant holds stdout open") {
     auto result = Executor(registry, policy)
                       .execute({"descendant", "os.exec", {{"command", fixture({"descendant"})}}});
     REQUIRE(result.status == Status::Success);
-    const auto child = static_cast<pid_t>(std::stoi(result.output.at("stdout").get<std::string>()));
+    const auto child =
+        static_cast<pid_t>(std::stoi(result.output->at("stdout").get<std::string>()));
 
     struct Cleanup {
         pid_t child;
@@ -153,8 +155,8 @@ TEST_CASE("os.exec bounds final capture when a descendant holds stdout open") {
         }
     } cleanup{child};
 
-    CHECK(result.output.at("capture_incomplete") == true);
-    CHECK(result.output.at("exit_code") == 0);
+    CHECK(result.output->at("capture_incomplete") == true);
+    CHECK(result.output->at("exit_code") == 0);
 }
 
 TEST_CASE("os.exec policy denial and policy exceptions prevent process creation") {
@@ -193,16 +195,16 @@ TEST_CASE("os.exec bounds normalized UTF-8 and drains alternating streams") {
         return executor.execute({"id", "os.exec", {{"command", fixture({mode})}}});
     };
     auto cut = invoke("utf-cut");
-    CHECK(cut.output.at("stdout").get<std::string>() == std::string(8191, 'x'));
-    CHECK(cut.output.at("stdout_truncated") == true);
+    CHECK(cut.output->at("stdout").get<std::string>() == std::string(8191, 'x'));
+    CHECK(cut.output->at("stdout_truncated") == true);
     auto replacements = invoke("replacement-volume");
-    CHECK_NOTHROW(replacements.output.dump());
-    CHECK(replacements.output.at("stdout").get<std::string>().size() <= 8192);
-    CHECK(replacements.output.at("stdout_truncated") == true);
+    CHECK_NOTHROW(replacements.output->dump());
+    CHECK(replacements.output->at("stdout").get<std::string>().size() <= 8192);
+    CHECK(replacements.output->at("stdout_truncated") == true);
     auto alternating = invoke("alternating");
-    CHECK(alternating.output.at("exit_code") == 0);
-    CHECK(alternating.output.at("stdout_truncated") == true);
-    CHECK(alternating.output.at("stderr_truncated") == true);
+    CHECK(alternating.output->at("exit_code") == 0);
+    CHECK(alternating.output->at("stdout_truncated") == true);
+    CHECK(alternating.output->at("stderr_truncated") == true);
 }
 
 TEST_CASE("os.exec inherits cwd environment and PATH without leaking descriptors or zombies") {
@@ -227,11 +229,11 @@ TEST_CASE("os.exec inherits cwd environment and PATH without leaking descriptors
 
     REQUIRE(setenv("OCTOPUS_EXEC_TEST", "inherited value", 1) == 0);
     auto context = executor.execute({"context", "os.exec", {{"command", fixture({"context"})}}});
-    CHECK(context.output.at("stdout") == std::filesystem::current_path().string());
-    CHECK(context.output.at("stderr") == "inherited value");
+    CHECK(context.output->at("stdout") == std::filesystem::current_path().string());
+    CHECK(context.output->at("stderr") == "inherited value");
     CHECK(executor.execute({"path", "os.exec", {{"command", "printf literal"}}})
-              .output.at("stdout") == "literal");
-    CHECK(executor.execute({"127", "os.exec", {{"command", "exit 127"}}}).output.at("exit_code") ==
+              .output->at("stdout") == "literal");
+    CHECK(executor.execute({"127", "os.exec", {{"command", "exit 127"}}}).output->at("exit_code") ==
           127);
     CHECK(executor.execute({"permission", "os.exec", {{"command", "/dev/null"}}}).status ==
           Status::Failure);
@@ -248,7 +250,7 @@ TEST_CASE("os.exec inherits cwd environment and PATH without leaking descriptors
         auto result = executor.execute({"repeat", "os.exec", {{"command", fixture({"pid"})}}});
         REQUIRE(result.status == Status::Success);
         const auto child =
-            static_cast<pid_t>(std::stoi(result.output.at("stdout").get<std::string>()));
+            static_cast<pid_t>(std::stoi(result.output->at("stdout").get<std::string>()));
         int status;
         CHECK(waitpid(child, &status, WNOHANG) == -1);
         CHECK(errno == ECHILD);
@@ -275,7 +277,8 @@ TEST_CASE("os.exec reports pipe acquisition failure without leaking resources") 
     auto failure =
         Executor(registry, policy).execute({"no-fds", "os.exec", {{"command", fixture({})}}});
     CHECK(failure.status == Status::Failure);
-    CHECK(failure.output.get<std::string>().find("pipe:") != std::string::npos);
+    CHECK(failure.error->code == "os.exec.process_error");
+    CHECK(failure.error->details->find("pipe:") != std::string::npos);
 }
 
 TEST_CASE("os.exec normalizes auxiliary descriptors when standard streams are closed") {
@@ -295,8 +298,8 @@ TEST_CASE("os.exec normalizes auxiliary descriptors when standard streams are cl
                         .execute(
                             {"closed", "os.exec", {{"command", fixture({"argv", "literal"})}}});
                 _exit(result.status == Status::Failure &&
-                              result.output.at("stdout") == "[literal]" &&
-                              result.output.at("stderr") == "diagnostic"
+                              result.output->at("stdout") == "[literal]" &&
+                              result.output->at("stderr") == "diagnostic"
                           ? 0
                           : 1);
             } catch (...) {
@@ -408,7 +411,7 @@ TEST_CASE("os.exec emits live output before cancellation") {
             .execute({"live", "os.exec", {{"command", fixture({"wait"})}}}, &token, &observer);
     CHECK(observer.got_output);
     CHECK(result.status == Status::Cancelled);
-    CHECK_FALSE(result.output.at("stdout").get<std::string>().empty());
+    CHECK_FALSE(result.output->at("stdout").get<std::string>().empty());
 }
 
 TEST_CASE("os.exec ignores exceptions from output observers") {
@@ -434,8 +437,8 @@ TEST_CASE("os.exec ignores exceptions from output observers") {
                                nullptr, &observer);
     CHECK(observer.updates > 0);
     CHECK(result.status == Status::Failure);
-    CHECK(result.output.at("exit_code") == 2);
-    CHECK(result.output.at("stdout") == "[literal]");
+    CHECK(result.output->at("exit_code") == 2);
+    CHECK(result.output->at("stdout") == "[literal]");
 }
 
 TEST_CASE("os.exec executes one explicit shell command string") {
@@ -446,8 +449,8 @@ TEST_CASE("os.exec executes one explicit shell command string") {
     const auto result = executor.execute(
         {"shell", "os.exec", {{"command", "printf '%s|%s' 'a b' 'c\"d' | tr a-z A-Z"}}});
     REQUIRE(result.status == Status::Success);
-    CHECK(result.output.at("stdout") == "A B|C\"D");
-    CHECK(result.output.at("exit_code") == 0);
+    CHECK(result.output->at("stdout") == "A B|C\"D");
+    CHECK(result.output->at("exit_code") == 0);
     CHECK(executor.execute({"bad", "os.exec", {{"command", ""}}}).status ==
           Status::InvalidArguments);
     CHECK(executor.execute({"bad", "os.exec", {{"command", std::string("x\0y", 3)}}}).status ==
@@ -478,8 +481,8 @@ TEST_CASE("os.exec supports shell redirection and defines whitespace-only comman
         "printf '%s' 'shell output' > " + quote(path.string()) + " && cat " + quote(path.string());
     const auto result = executor.execute({"redirect", "os.exec", {{"command", script}}});
     REQUIRE(result.status == Status::Success);
-    CHECK(result.output.at("stdout") == "shell output");
+    CHECK(result.output->at("stdout") == "shell output");
     const auto whitespace = executor.execute({"space", "os.exec", {{"command", "   "}}});
     CHECK(whitespace.status == Status::Success);
-    CHECK(whitespace.output.at("exit_code") == 0);
+    CHECK(whitespace.output->at("exit_code") == 0);
 }

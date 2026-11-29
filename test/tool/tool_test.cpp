@@ -17,16 +17,16 @@ const nlohmann::json kSchema = {
 TEST_CASE("registry validates dispatch and authorizes calls") {
     Registry registry;
     int calls = 0;
-    Definition def{"misc", "hello", "greeting", kSchema, {}};
+    Definition def{"misc", "hello", "greeting", kSchema, {}, nlohmann::json::object()};
     REQUIRE(registry.add(
         def,
         [&](const auto &, const auto *) {
             ++calls;
-            return "hello";
+            return Outcome::success("hello");
         },
         validateEmpty));
-    REQUIRE_FALSE(
-        registry.add(def, [](const auto &, const auto *) { return "other"; }, validateEmpty));
+    REQUIRE_FALSE(registry.add(
+        def, [](const auto &, const auto *) { return Outcome::success("other"); }, validateEmpty));
     AllowAllSecurityPolicy policy;
     Executor executor(registry, policy);
     auto good = executor.execute({"one", "misc.hello", nlohmann::json::object()});
@@ -47,6 +47,19 @@ TEST_CASE("pilot manifest is loaded from its resource root") {
     CHECK_THROWS(loadManifest(TOOL_RESOURCE_ROOT, "misc", "missing"));
 }
 
+TEST_CASE("version two manifests declare output contracts") {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "octopus-output-contract-test";
+    fs::create_directories(root / "test" / "example");
+    {
+        std::ofstream file(root / "test/example/manifest.json");
+        file
+            << R"({"schema_version":2,"category":"test","name":"example","description":"example","parameters":{"type":"object"},"permissions":[],"output_schema":{"type":"string"}})";
+    }
+    CHECK_NOTHROW(loadManifest(root, "test", "example"));
+    fs::remove_all(root);
+}
+
 TEST_CASE("security denial and cancellation prevent invocation") {
     struct Deny : SecurityPolicy {
         AuthorizationDecision authorize(const Definition &, const Call &) const override {
@@ -61,16 +74,16 @@ TEST_CASE("security denial and cancellation prevent invocation") {
     Registry registry;
     int calls = 0;
     REQUIRE(registry.add(
-        {"misc", "hello", "greeting", kSchema, {}},
+        {"misc", "hello", "greeting", kSchema, {}, nlohmann::json::object()},
         [&](const auto &, const auto *) {
             ++calls;
-            return "hello";
+            return Outcome::success("hello");
         },
         validateEmpty));
     Executor executor(registry, deny);
     auto denied = executor.execute({"one", "misc.hello", nlohmann::json::object()});
     CHECK(denied.status == Status::Denied);
-    CHECK(denied.output == "no");
+    CHECK(denied.error->details == "no");
     CHECK(executor.execute({"two", "misc.hello", nlohmann::json::object()}, &cancel).status ==
           Status::Cancelled);
     CHECK(calls == 0);
@@ -85,10 +98,11 @@ TEST_CASE("policy and handler errors retain call correlation") {
 
     Registry registry;
     int calls = 0;
-    REQUIRE_FALSE(registry.add({"misc", "bad", "bad", kSchema, {}}, {}, validateEmpty));
+    REQUIRE_FALSE(registry.add({"misc", "bad", "bad", kSchema, {}, nlohmann::json::object()}, {},
+                               validateEmpty));
     REQUIRE(registry.add(
-        {"misc", "bad", "bad", kSchema, {}},
-        [&](const auto &, const auto *) -> std::string {
+        {"misc", "bad", "bad", kSchema, {}, nlohmann::json::object()},
+        [&](const auto &, const auto *) -> Outcome {
             ++calls;
             throw std::runtime_error("handler failed");
         },
@@ -97,14 +111,14 @@ TEST_CASE("policy and handler errors retain call correlation") {
     auto failure = no_dispatch.execute({"id1", "misc.bad", nlohmann::json::object()});
     CHECK(failure.status == Status::Failure);
     CHECK(failure.call_id == "id1");
-    CHECK(failure.output == "policy failed");
+    CHECK(failure.error->details == "policy failed");
     CHECK(calls == 0);
     AllowAllSecurityPolicy allow;
     auto handler_failure =
         Executor(registry, allow).execute({"id2", "misc.bad", nlohmann::json::object()});
     CHECK(handler_failure.status == Status::Failure);
     CHECK(handler_failure.call_id == "id2");
-    CHECK(handler_failure.output == "handler failed");
+    CHECK(handler_failure.error->details == "handler failed");
     CHECK(calls == 1);
 }
 
@@ -123,7 +137,7 @@ TEST_CASE("manifest loader rejects invalid version, malformed JSON and schema") 
         R"({"schema_version":2,"name":"hello","category":"misc","description":"x","parameters":{"type":"object","properties":{},"additionalProperties":false},"permissions":[]})");
     CHECK_THROWS(loadManifest(root, "misc", "hello"));
     write(
-        R"({"schema_version":1,"name":"hello","category":"misc","description":"x","parameters":{"type":"string"},"permissions":[]})");
+        R"({"schema_version":2,"name":"hello","category":"misc","description":"x","parameters":{"type":"string"},"permissions":[],"output_schema":{}})");
     CHECK_THROWS(loadManifest(root, "misc", "hello"));
     CHECK_THROWS(loadManifest(root, "../misc", "hello"));
     fs::remove_all(root);
@@ -144,10 +158,10 @@ TEST_CASE("valid executions consult security with exact call before dispatch") {
 
     Registry registry;
     REQUIRE(registry.add(
-        {"misc", "hello", "greeting", kSchema, {"read"}},
+        {"misc", "hello", "greeting", kSchema, {"read"}, nlohmann::json::object()},
         [&](const auto &, const auto *) {
             REQUIRE(policy.id == "id");
-            return "ok";
+            return Outcome::success("ok");
         },
         validateEmpty));
     const auto result =
@@ -166,10 +180,10 @@ TEST_CASE("completion remains successful when cancellation arrives during handle
 
     Registry registry;
     REQUIRE(registry.add(
-        {"misc", "done", "done", kSchema, {}},
+        {"misc", "done", "done", kSchema, {}, nlohmann::json::object()},
         [&](const auto &, const auto *) {
             cancel.cancelled = true;
-            return "completed";
+            return Outcome::success("completed");
         },
         validateEmpty));
     AllowAllSecurityPolicy allow;
@@ -195,11 +209,11 @@ TEST_CASE("resource root works independently of current working directory") {
 TEST_CASE("registry refuses unsupported schemas and malformed identities") {
     Registry registry;
     CHECK_FALSE(registry.add(
-        {"../misc", "bad", "x", {}, {}}, [](const auto &, const auto *) { return "x"; },
-        validateEmpty));
+        {"../misc", "bad", "x", {}, {}, nlohmann::json::object()},
+        [](const auto &, const auto *) { return Outcome::success("x"); }, validateEmpty));
     CHECK_FALSE(registry.add(
-        {"misc", "bad", "x", {{"type", "string"}}, {}},
-        [](const auto &, const auto *) { return "x"; }, validateEmpty));
+        {"misc", "bad", "x", {{"type", "string"}}, {}, nlohmann::json::object()},
+        [](const auto &, const auto *) { return Outcome::success("x"); }, validateEmpty));
     CHECK(registry.find("misc.bad") == nullptr);
 }
 
@@ -231,10 +245,10 @@ TEST_CASE("tool-specific validators accept or reject arguments before dispatch")
         return {};
     };
     REQUIRE(registry.add(
-        {"fs", "read", "read", schema, {}},
+        {"fs", "read", "read", schema, {}, nlohmann::json::object()},
         [&](const auto &args, const auto *) {
             ++calls;
-            return args.at("path").template get<std::string>();
+            return Outcome::success(args.at("path").template get<std::string>());
         },
         validate));
     AllowAllSecurityPolicy policy;
@@ -244,7 +258,7 @@ TEST_CASE("tool-specific validators accept or reject arguments before dispatch")
     CHECK(valid.output == "file.txt");
     auto invalid = executor.execute({"two", "fs.read", {{"path", 42}}});
     CHECK(invalid.status == Status::InvalidArguments);
-    CHECK_FALSE(invalid.output.empty());
+    CHECK(invalid.error->code == "invalid_arguments");
     CHECK(invalid.call_id == "two");
     CHECK(calls == 1);
 }
@@ -256,23 +270,22 @@ TEST_CASE("manifest supports object schemas with declared parameters") {
     {
         std::ofstream file(root / "fs/read/manifest.json");
         file
-            << R"({"schema_version":1,"category":"fs","name":"read","description":"read file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},"permissions":[]})";
+            << R"({"schema_version":2,"category":"fs","name":"read","description":"read file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},"permissions":[],"output_schema":{}})";
     }
     const auto definition = loadManifest(root, "fs", "read");
     CHECK(definition.parameters.at("properties").at("path").at("type") == "string");
     fs::remove_all(root);
 }
 
-TEST_CASE("registry requires a validator and validator failures prevent execution") {
+TEST_CASE("optional semantic validator failures prevent execution") {
     Registry registry;
     int calls = 0;
     auto handler = [&](const auto &, const auto *) {
         ++calls;
-        return "ok";
+        return Outcome::success("ok");
     };
-    Definition def{"misc", "test", "test", kSchema, {}};
-    CHECK_FALSE(registry.add(def, handler, {}));
-    CHECK(registry.find("misc.test") == nullptr);
+    Definition def{"misc", "test", "test", kSchema, {}, nlohmann::json::object()};
+
     REQUIRE(registry.add(def, handler, [](const auto &) -> std::string {
         throw std::runtime_error("validator failed");
     }));
@@ -280,7 +293,7 @@ TEST_CASE("registry requires a validator and validator failures prevent executio
     const auto result =
         Executor(registry, policy).execute({"id", "misc.test", nlohmann::json::object()});
     CHECK(result.status == Status::Failure);
-    CHECK(result.output == "validator failed");
+    CHECK(result.error->details == "validator failed");
     CHECK(result.call_id == "id");
     CHECK(calls == 0);
 }
@@ -294,7 +307,7 @@ TEST_CASE("loader discovers a tool by its manifest without a built-in mapping") 
     {
         std::ofstream manifest(dir / "manifest.json");
         manifest
-            << R"({"schema_version":1,"category":"other","name":"greeting","description":"greeting","parameters":{"type":"object","properties":{},"additionalProperties":false},"permissions":[]})";
+            << R"({"schema_version":2,"category":"other","name":"greeting","description":"greeting","parameters":{"type":"object","properties":{},"additionalProperties":false},"permissions":[],"output_schema":{}})";
     }
     fs::copy_file(fs::path(TOOL_RESOURCE_ROOT) / "misc/hello_world" /
                       (std::string("tool") + TOOL_MODULE_SUFFIX),
@@ -306,7 +319,7 @@ TEST_CASE("loader discovers a tool by its manifest without a built-in mapping") 
     auto result =
         Executor(registry, policy).execute({"id", "other.greeting", nlohmann::json::object()});
     CHECK(result.status == Status::Success);
-    CHECK(result.output.get<std::string>().rfind("Hello, world! Random number ", 0) == 0);
+    CHECK(result.output->get<std::string>().rfind("Hello, world! Random number ", 0) == 0);
 }
 
 TEST_CASE("loader reports a missing tool library") {
@@ -327,9 +340,9 @@ TEST_CASE("loader reports a missing tool library") {
 TEST_CASE("handler owns structured output and operational status") {
     Registry registry;
     REQUIRE(registry.add(
-        {"test", "outcome", "outcome", kSchema, {}},
+        {"test", "outcome", "outcome", kSchema, {}, nlohmann::json::object()},
         [](const auto &, const auto *) {
-            return Outcome{Status::Cancelled, nlohmann::json{{"partial", true}}};
+            return Outcome::cancelled(nlohmann::json{{"partial", true}});
         },
         validateEmpty));
     AllowAllSecurityPolicy policy;
@@ -337,10 +350,10 @@ TEST_CASE("handler owns structured output and operational status") {
                             .execute({"structured", "test.outcome", nlohmann::json::object()});
     CHECK(result.call_id == "structured");
     CHECK(result.status == Status::Cancelled);
-    CHECK(result.output.at("partial") == true);
+    CHECK(result.output->at("partial") == true);
 }
 
-TEST_CASE("loader rejects ABI v2 before reading callbacks") {
+TEST_CASE("loader rejects ABI v3 before reading callbacks") {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / "octopus-legacy-module-test";
     const auto dir = root / "misc/hello_world";
@@ -350,6 +363,6 @@ TEST_CASE("loader rejects ABI v2 before reading callbacks") {
     fs::copy_file(LEGACY_MODULE_PATH, dir / (std::string("tool") + TOOL_MODULE_SUFFIX),
                   fs::copy_options::overwrite_existing);
     Registry registry;
-    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v3"));
+    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v4"));
     fs::remove_all(root);
 }

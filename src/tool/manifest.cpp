@@ -25,11 +25,14 @@ Definition loadManifest(const std::filesystem::path &root, const std::string &ca
     try {
         auto data = nlohmann::json::parse(input);
         validateManifestEnvelope(data);
-        if (!data.at("schema_version").is_number_integer() || data.at("schema_version") != 1)
+        if (!data.at("schema_version").is_number_integer() || data.at("schema_version") != 2)
             throw std::runtime_error("unsupported manifest version");
-        Definition def{data.at("category").get<std::string>(), data.at("name").get<std::string>(),
-                       data.at("description").get<std::string>(), data.at("parameters"),
-                       data.at("permissions").get<std::vector<std::string>>()};
+        Definition def{data.at("category").get<std::string>(),
+                       data.at("name").get<std::string>(),
+                       data.at("description").get<std::string>(),
+                       data.at("parameters"),
+                       data.at("permissions").get<std::vector<std::string>>(),
+                       data.at("output_schema")};
         if (def.category != category || def.name != name || def.description.empty())
             throw std::runtime_error("invalid manifest identity or description");
         /**
@@ -40,6 +43,7 @@ Definition loadManifest(const std::filesystem::path &root, const std::string &ca
             def.parameters.value("type", nlohmann::json()) != "object")
             throw std::runtime_error("parameters must be an object schema");
         compileSchema(def.parameters);
+        compileSchema(def.output_schema, false);
         return def;
     } catch (const std::exception &e) {
         throw std::runtime_error("invalid manifest " + path.string() + ": " + e.what());

@@ -40,10 +40,9 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
         if (error || !entry)
             throw std::runtime_error("invalid tool entry point: " + path.string());
         const ToolModule *module = entry();
-        if (!module || module->version != kToolModuleVersion || !module->validate ||
-            !module->execute)
-            throw std::runtime_error("invalid tool module (expected ABI v3): " + path.string());
-        auto validate = module->validate;
+        if (!module || module->version != kToolModuleVersion || !module->execute)
+            throw std::runtime_error("invalid tool module (expected ABI v4): " + path.string());
+        auto validate = module->validate_semantics;
         auto execute = module->execute;
         auto label = module->label;
         if (!registry.addProgressive(
@@ -51,7 +50,9 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
                 [library, execute](const auto &args, const auto *cancel, auto *sink) {
                     return execute(args, cancel, sink);
                 },
-                [library, validate](const auto &args) { return validate(args); },
+                validate ? ArgumentValidator(
+                               [library, validate](const auto &args) { return validate(args); })
+                         : ArgumentValidator{},
                 label ? ActivityLabel([library, label](const auto &args) { return label(args); })
                       : ActivityLabel{}))
             throw std::runtime_error("failed to register tool: " + dir.string());
