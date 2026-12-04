@@ -59,7 +59,8 @@ bool Registry::add(Definition definition, Handler handler, ArgumentValidator val
 bool Registry::addProgressive(Definition definition, ProgressHandler handler,
                               ArgumentValidator validator, ActivityLabel label) {
     static const std::regex identifier("[a-z][a-z0-9_]*");
-    if (!handler || !std::regex_match(definition.category, identifier) ||
+    if (!handler || !validPermissions(definition.permissions) ||
+        !std::regex_match(definition.category, identifier) ||
         !std::regex_match(definition.name, identifier) || definition.description.empty() ||
         !definition.parameters.is_object() ||
         definition.parameters.value("type", nlohmann::json()) != "object")
@@ -127,8 +128,11 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
         if (!diagnostic.empty())
             return common(Status::InvalidArguments, CommonError::InvalidArguments,
                           std::move(diagnostic));
-        auto decision = policy_.authorize(entry->definition, call);
-        if (!decision.allowed)
+        auto decision = policy_.authorize(entry->definition, call, cancellation);
+        if (decision.decision == ApprovalDecision::Cancel ||
+            (cancellation && cancellation->isCancellationRequested()))
+            return common(Status::Cancelled, CommonError::Cancelled);
+        if (decision.decision != ApprovalDecision::Allow)
             return common(Status::Denied, CommonError::PermissionDenied,
                           std::move(decision.reason));
         if (cancellation && cancellation->isCancellationRequested())

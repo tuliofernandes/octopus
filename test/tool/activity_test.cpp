@@ -103,7 +103,8 @@ TEST_CASE("executor turns nonstandard policy exceptions into structured failure"
         [](const auto &) { return std::string{}; }));
 
     struct Policy : SecurityPolicy {
-        AuthorizationDecision authorize(const Definition &, const Call &) const override {
+        AuthorizationDecision authorize(const Definition &, const Call &,
+                                        const octopus::core::CancellationToken *) const override {
             throw 42;
         }
     } policy;

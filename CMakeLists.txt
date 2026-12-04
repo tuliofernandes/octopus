@@ -11,6 +11,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_program(CLANG_FORMAT_EXE NAMES clang-format)
 
 set(OCTOPUS_FORMAT_SOURCES
+        include/octopus/tool/security.hpp
+        src/tool/security.cpp
+        include/octopus/cli/tool_approval.hpp
+        src/cli/terminal/tool_approval.cpp
+        test/cli/tool_approval_test.cpp
         test/tool/support/conformance.hpp
         test/tool/support/conformance.cpp
         test/tool/conformance_test.cpp
@@ -121,7 +126,7 @@ target_include_directories(octopus_cli PUBLIC include)
 target_compile_features(octopus_cli PUBLIC cxx_std_17)
 target_compile_options(octopus_cli PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
-add_library(octopus_tool STATIC src/tool/schema.cpp src/tool/tool.cpp src/tool/manifest.cpp src/tool/resources.cpp src/tool/loader.cpp)
+add_library(octopus_tool STATIC src/tool/schema.cpp src/tool/tool.cpp src/tool/security.cpp src/tool/manifest.cpp src/tool/resources.cpp src/tool/loader.cpp)
 octopus_add_tool(octopus_tool_hello_world CATEGORY misc NAME hello_world
         SOURCES src/tool/misc/hello_world/main.cpp
         CONFORMANCE tests/tools/misc/hello_world/hello_world_test.cpp)
@@ -159,6 +164,7 @@ add_library(octopus_cli_modes STATIC
         src/cli/input/terminal_input.cpp
         src/cli/terminal/markdown.cpp
         src/cli/terminal/terminal_renderer.cpp
+        src/cli/terminal/tool_approval.cpp
         src/cli/terminal/transcript.cpp
         src/cli/terminal/text.cpp)
 target_include_directories(octopus_cli_modes PUBLIC include PRIVATE src)

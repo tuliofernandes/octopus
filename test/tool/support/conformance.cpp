@@ -8,9 +8,9 @@ namespace octopus::test {
 namespace {
 
 struct Deny final : tool::SecurityPolicy {
-    tool::AuthorizationDecision authorize(const tool::Definition &,
-                                          const tool::Call &) const override {
-        return {false, "conformance denial"};
+    tool::AuthorizationDecision authorize(const tool::Definition &, const tool::Call &,
+                                          const core::CancellationToken *) const override {
+        return {tool::ApprovalDecision::Deny, "conformance denial"};
     }
 };
 

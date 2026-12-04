@@ -3,6 +3,7 @@
 #include "octopus/cli/ask.hpp"
 #include "octopus/inference/backend/llama_cpp_backend.hpp"
 
+#include <filesystem>
 #include <iostream>
 
 class RecordingCompiler final : public octopus::llm::PromptCompiler {
@@ -24,8 +25,9 @@ class RecordingCompiler final : public octopus::llm::PromptCompiler {
 };
 
 int main(int argc, char **argv) {
-    if (argc != 3 && argc != 4) {
-        std::cerr << "usage: tool_call_probe MODEL TOOL_ROOT [os.exec|uptime]\n";
+    if (argc != 3 && argc != 4 && argc != 5) {
+        std::cerr << "usage: tool_call_probe MODEL TOOL_ROOT [os.exec|uptime|permission-allow "
+                     "MARKER|permission-deny MARKER]\n";
         return 2;
     }
     octopus::inference::LlamaCppBackend backend({argv[1], 99, true});
@@ -36,12 +38,83 @@ int main(int argc, char **argv) {
     octopus::llm::Runtime llm(model, backend);
     octopus::tool::Registry registry;
     octopus::tool::loadTools(registry, argv[2]);
-    octopus::tool::AllowAllSecurityPolicy policy;
+
+    struct ControlledRequester final : octopus::tool::ApprovalRequester {
+        bool allow = false;
+        std::string expected;
+        mutable unsigned requests = 0;
+
+        octopus::tool::ApprovalDecision
+        request(const octopus::tool::ApprovalRequest &request,
+                const octopus::core::CancellationToken *) const override {
+            ++requests;
+            return allow && request.identity == "os.exec" &&
+                           request.arguments == nlohmann::json{{"command", expected}}
+                       ? octopus::tool::ApprovalDecision::Allow
+                       : octopus::tool::ApprovalDecision::Deny;
+        }
+    } requester;
+
+    const bool permission_probe = argc == 5 && (std::string(argv[3]) == "permission-allow" ||
+                                                std::string(argv[3]) == "permission-deny");
+    if (argc == 5 && !permission_probe)
+        return 2;
+    octopus::tool::AllowAllSecurityPolicy allow_all;
+    octopus::tool::CapabilitySecurityPolicy controlled(requester);
+    const octopus::tool::SecurityPolicy &policy =
+        permission_probe ? static_cast<const octopus::tool::SecurityPolicy &>(controlled)
+                         : static_cast<const octopus::tool::SecurityPolicy &>(allow_all);
     octopus::tool::Executor executor(registry, policy);
     octopus::CliOptions options;
     options.n_predict = argc == 4 && std::string(argv[3]) == "uptime" ? 4096 : 128;
     auto base = octopus::makeConversationRequest(options, {});
     octopus::chat::Runtime chat(llm, registry, executor, base);
+    if (permission_probe) {
+        const std::filesystem::path marker(argv[4]);
+        const auto marker_text = marker.string();
+        if (marker_text.empty() ||
+            marker_text.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-/.") !=
+                std::string::npos ||
+            std::filesystem::exists(marker)) {
+            std::cerr << "marker must be absent and contain only safe path characters\n";
+            return 2;
+        }
+        requester.allow = std::string(argv[3]) == "permission-allow";
+        requester.expected = "printf approved > " + marker_text;
+        const auto result =
+            chat.turn("Call os.exec exactly once using these exact JSON arguments: " +
+                          nlohmann::json{{"command", requester.expected}}.dump() +
+                          "\nDo not call any other tool. If denied, stop.",
+                      nullptr);
+        bool observed = false;
+        for (const auto &message : chat.history().messages) {
+            if (message.role != octopus::llm::Role::Tool)
+                continue;
+            const auto payload = nlohmann::json::parse(message.content);
+            bool included = false;
+            for (const auto &prompt : compiler.prompts)
+                included |= prompt.find(message.content) != std::string::npos;
+            const bool expected_status =
+                requester.allow ? payload.at("status") == "success" && payload.contains("output") &&
+                                      payload.at("output").at("exit_code") == 0
+                                : payload.at("status") == "denied" && payload.contains("error") &&
+                                      payload.at("error").at("code") == "permission_denied";
+            observed |= expected_status && included && !message.tool_call_id.empty();
+            std::cout << "permission: id=" << message.tool_call_id
+                      << " included_in_prompt=" << included << " payload=" << payload.dump()
+                      << '\n';
+        }
+        const bool marker_exists = std::filesystem::exists(marker);
+        std::cout << "requests=" << requester.requests << " marker=" << marker_exists << '\n';
+        if (!result)
+            std::cerr << "turn: " << result.error() << '\n';
+        return result && observed &&
+                       (requester.allow ? requester.requests == 1 : requester.requests > 0) &&
+                       marker_exists == requester.allow
+                   ? 0
+                   : 1;
+    }
     if (argc == 4 && std::string(argv[3]) == "uptime") {
         const auto result = chat.turn("Há quanto tempo meu PC tá ligado?", nullptr);
         bool observed = false;

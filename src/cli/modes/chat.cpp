@@ -118,7 +118,8 @@ class ChatOutputSink final : public llm::CompletionSink {
 } /* namespace */
 
 ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::istream &in,
-                         std::ostream &out, std::ostream &err, chat::Runtime *tool_runtime) {
+                         std::ostream &out, std::ostream &err, chat::Runtime *tool_runtime,
+                         ApprovalBridge *approval_bridge) {
     ChatPresentation presentation;
     presentation.capabilities = detectTerminalCapabilities(in, out);
     if (&out == &std::cout) {
@@ -136,12 +137,13 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
                 deriveResponseBackground(*colors.background);
         }
     }
-    return runCliChat(options, runtime, in, out, err, std::move(presentation), tool_runtime);
+    return runCliChat(options, runtime, in, out, err, std::move(presentation), tool_runtime,
+                      approval_bridge);
 }
 
 ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::istream &in,
                          std::ostream &out, std::ostream &err, ChatPresentation presentation,
-                         chat::Runtime *tool_runtime) {
+                         chat::Runtime *tool_runtime, ApprovalBridge *approval_bridge) {
     const char *debug_setting = std::getenv("OCTOPUS_DEBUG_TOOLS");
     const bool debug_tools = debug_setting && std::string(debug_setting) == "1";
     std::size_t turn_number = 0, generation_number = 0;
@@ -198,6 +200,12 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
                                  : InputEditorPrompts{});
     TranscriptRenderer renderer(out, std::move(presentation.capabilities),
                                 std::move(presentation.width_query));
+    ApprovalBridge fallback_bridge;
+    ApprovalBridge &bridge = approval_bridge ? *approval_bridge : fallback_bridge;
+    TerminalApprovalRequester requester(in, out, renderer, interactive_session, !debug_tools);
+    auto approval_guard = bridge.attach([&](const auto &approval, const auto *token) {
+        return requester.request(approval, token);
+    });
     bool previous_input_cancelled = false;
 
     while (true) {

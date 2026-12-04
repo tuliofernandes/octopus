@@ -1,6 +1,7 @@
 #pragma once
 #include "octopus/core/cancellation.hpp"
 #include "octopus/tool/activity.hpp"
+#include "octopus/tool/security.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -125,24 +126,6 @@ class Registry {
 
 /* Discover manifests and load their accompanying in-process libraries. */
 void loadTools(Registry &registry, const std::filesystem::path &root);
-
-struct AuthorizationDecision {
-    bool allowed;
-    std::string reason;
-};
-
-class SecurityPolicy {
-  public:
-    virtual ~SecurityPolicy() = default;
-    virtual AuthorizationDecision authorize(const Definition &, const Call &) const = 0;
-};
-
-class AllowAllSecurityPolicy final : public SecurityPolicy {
-  public:
-    AuthorizationDecision authorize(const Definition &, const Call &) const override {
-        return {true, {}};
-    }
-};
 
 class Executor {
   public:

@@ -278,9 +278,10 @@ TEST_CASE("rejected calls return correlated outcomes for the model") {
     } parser;
 
     struct Deny : octopus::tool::SecurityPolicy {
-        octopus::tool::AuthorizationDecision authorize(const octopus::tool::Definition &,
-                                                       const octopus::tool::Call &) const override {
-            return {false, "no permission"};
+        octopus::tool::AuthorizationDecision
+        authorize(const octopus::tool::Definition &, const octopus::tool::Call &,
+                  const octopus::core::CancellationToken *) const override {
+            return {octopus::tool::ApprovalDecision::Deny, "no permission"};
         }
     } deny;
 

@@ -1,0 +1,132 @@
+#include "octopus/cli/tool_approval.hpp"
+
+#include <cerrno>
+#include <fcntl.h>
+#include <iostream>
+#include <poll.h>
+#include <unistd.h>
+
+namespace octopus {
+
+namespace {
+
+std::string escapedJson(const nlohmann::json &value) {
+    const std::string encoded = value.dump(-1, ' ', true);
+    std::string escaped;
+    for (char ch : encoded) {
+        if (static_cast<unsigned char>(ch) == 0x7f)
+            escaped += "\\u007f";
+        else
+            escaped += ch;
+    }
+    return escaped;
+}
+
+class ScopedNonblockingInput {
+  public:
+    ScopedNonblockingInput() : flags_(fcntl(STDIN_FILENO, F_GETFL)) {
+        active_ = flags_ >= 0 && fcntl(STDIN_FILENO, F_SETFL, flags_ | O_NONBLOCK) == 0;
+    }
+
+    ScopedNonblockingInput(const ScopedNonblockingInput &) = delete;
+    ScopedNonblockingInput &operator=(const ScopedNonblockingInput &) = delete;
+
+    ~ScopedNonblockingInput() {
+        if (active_)
+            fcntl(STDIN_FILENO, F_SETFL, flags_);
+    }
+
+    bool active() const noexcept { return active_; }
+
+  private:
+    int flags_;
+    bool active_ = false;
+};
+
+bool isCancelled(const core::CancellationToken *token) {
+    return token && token->isCancellationRequested();
+}
+
+} /* namespace */
+
+tool::ApprovalDecision ApprovalBridge::request(const tool::ApprovalRequest &request,
+                                               const core::CancellationToken *token) const {
+    if (isCancelled(token))
+        return tool::ApprovalDecision::Cancel;
+    return callback_ ? callback_(request, token) : tool::ApprovalDecision::Deny;
+}
+
+std::string formatApprovalRequest(const tool::ApprovalRequest &request) {
+    return "Allow tool " + escapedJson(request.identity) + " with permissions " +
+           escapedJson(request.permissions) + "?\nArguments: " + escapedJson(request.arguments) +
+           "\n[y/N] ";
+}
+
+tool::ApprovalDecision
+TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
+                                   const core::CancellationToken *token) const {
+    if (isCancelled(token))
+        return tool::ApprovalDecision::Cancel;
+    if (!interactive_ || &in_ != &std::cin || &out_ != &std::cout || !isatty(STDIN_FILENO) ||
+        !isatty(STDOUT_FILENO))
+        return tool::ApprovalDecision::Deny;
+
+    ScopedNonblockingInput input_mode;
+    if (!input_mode.active())
+        return tool::ApprovalDecision::Deny;
+
+    std::string prompt;
+    try {
+        prompt = formatApprovalRequest(request);
+    } catch (...) {
+        return tool::ApprovalDecision::Deny;
+    }
+    renderer_.stopSpinner();
+    out_ << prompt << std::flush;
+    if (!out_)
+        return tool::ApprovalDecision::Deny;
+
+    std::string answer;
+    bool too_long = false;
+    tool::ApprovalDecision decision = tool::ApprovalDecision::Deny;
+    for (;;) {
+        if (isCancelled(token)) {
+            decision = tool::ApprovalDecision::Cancel;
+            break;
+        }
+        pollfd descriptor{STDIN_FILENO, POLLIN, 0};
+        const int ready = poll(&descriptor, 1, 100);
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (!ready)
+            continue;
+        if (descriptor.revents & (POLLERR | POLLNVAL))
+            break;
+        char byte;
+        const ssize_t size = read(STDIN_FILENO, &byte, 1);
+        if (size <= 0) {
+            if (size < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+                continue;
+            break;
+        }
+        if (byte == '\n') {
+            if (!too_long && (answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"))
+                decision = tool::ApprovalDecision::Allow;
+            break;
+        }
+        if (answer.size() < 16)
+            answer.push_back(byte);
+        else
+            too_long = true;
+    }
+    if (decision == tool::ApprovalDecision::Cancel)
+        out_ << '\n' << std::flush;
+    if (show_spinner_ && decision != tool::ApprovalDecision::Cancel)
+        renderer_.startSpinner();
+    return decision;
+}
+
+} /* namespace octopus */

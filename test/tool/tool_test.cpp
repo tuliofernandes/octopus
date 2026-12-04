@@ -62,8 +62,9 @@ TEST_CASE("version two manifests declare output contracts") {
 
 TEST_CASE("security denial and cancellation prevent invocation") {
     struct Deny : SecurityPolicy {
-        AuthorizationDecision authorize(const Definition &, const Call &) const override {
-            return {false, "no"};
+        AuthorizationDecision authorize(const Definition &, const Call &,
+                                        const octopus::core::CancellationToken *) const override {
+            return {ApprovalDecision::Deny, "no"};
         }
     } deny;
 
@@ -91,7 +92,8 @@ TEST_CASE("security denial and cancellation prevent invocation") {
 
 TEST_CASE("policy and handler errors retain call correlation") {
     struct FailingPolicy : SecurityPolicy {
-        AuthorizationDecision authorize(const Definition &, const Call &) const override {
+        AuthorizationDecision authorize(const Definition &, const Call &,
+                                        const octopus::core::CancellationToken *) const override {
             throw std::runtime_error("policy failed");
         }
     } failing;
@@ -148,17 +150,17 @@ TEST_CASE("valid executions consult security with exact call before dispatch") {
         mutable std::string name;
         mutable std::string id;
 
-        AuthorizationDecision authorize(const Definition &definition,
-                                        const Call &call) const override {
+        AuthorizationDecision authorize(const Definition &definition, const Call &call,
+                                        const octopus::core::CancellationToken *) const override {
             name = definition.identity();
             id = call.id;
-            return {true, {}};
+            return {ApprovalDecision::Allow, {}};
         }
     } policy;
 
     Registry registry;
     REQUIRE(registry.add(
-        {"misc", "hello", "greeting", kSchema, {"read"}, nlohmann::json::object()},
+        {"misc", "hello", "greeting", kSchema, {"fs.read"}, nlohmann::json::object()},
         [&](const auto &, const auto *) {
             REQUIRE(policy.id == "id");
             return Outcome::success("ok");
@@ -365,4 +367,178 @@ TEST_CASE("loader rejects ABI v3 before reading callbacks") {
     Registry registry;
     CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v4"));
     fs::remove_all(root);
+}
+
+TEST_CASE("registry rejects malformed and duplicate permission declarations") {
+    for (const auto &permissions :
+         std::vector<std::vector<std::string>>{{""},
+                                               {"process"},
+                                               {"process..exec"},
+                                               {"Process.exec"},
+                                               {"process.exec", "process.exec"}}) {
+        Registry registry;
+        Definition def{"test",  "permissions", "permissions",
+                       kSchema, permissions,   {{"type", "string"}}};
+        CHECK_FALSE(
+            registry.add(def, [](const auto &, const auto *) { return Outcome::success("ok"); }));
+    }
+}
+
+TEST_CASE("capability policy authorizes each valid sensitive call and preserves the call") {
+    struct Requester final : ApprovalRequester {
+        mutable int calls = 0;
+        mutable std::string identity;
+        mutable nlohmann::json arguments;
+        ApprovalDecision answer = ApprovalDecision::Deny;
+
+        ApprovalDecision request(const ApprovalRequest &request,
+                                 const octopus::core::CancellationToken *) const override {
+            ++calls;
+            identity = request.identity;
+            arguments = request.arguments;
+            return answer;
+        }
+    } requester;
+
+    Registry registry;
+    int executions = 0;
+    const auto output = nlohmann::json{{"type", "string"}};
+    REQUIRE(registry.add({"os", "test", "test", kSchema, {"process.exec"}, output},
+                         [&](const auto &, const auto *) {
+                             ++executions;
+                             return Outcome::success("ok");
+                         }));
+    REQUIRE(registry.add({"misc", "safe", "safe", kSchema, {}, output},
+                         [&](const auto &, const auto *) {
+                             ++executions;
+                             return Outcome::success("ok");
+                         }));
+    REQUIRE(registry.add(
+        {"os", "unknown", "unknown", kSchema, {"process.exec", "network.connect"}, output},
+        [&](const auto &, const auto *) {
+            ++executions;
+            return Outcome::success("ok");
+        }));
+    CapabilitySecurityPolicy policy(requester);
+    Executor executor(registry, policy);
+    auto denied = executor.execute({"first", "os.test", nlohmann::json::object()});
+    CHECK(denied.call_id == "first");
+    CHECK(denied.status == Status::Denied);
+    REQUIRE(denied.error);
+    CHECK(denied.error->code == "permission_denied");
+    CHECK_FALSE(denied.output);
+    CHECK(executions == 0);
+    CHECK(requester.calls == 1);
+    CHECK(requester.identity == "os.test");
+    CHECK(requester.arguments == nlohmann::json::object());
+    requester.answer = ApprovalDecision::Allow;
+    CHECK(executor.execute({"second", "os.test", nlohmann::json::object()}).status ==
+          Status::Success);
+    CHECK(executor.execute({"third", "os.test", nlohmann::json::object()}).status ==
+          Status::Success);
+    CHECK(requester.calls == 3);
+    CHECK(executions == 2);
+    CHECK(executor.execute({"safe", "misc.safe", nlohmann::json::object()}).status ==
+          Status::Success);
+    CHECK(executor.execute({"unknown", "os.unknown", nlohmann::json::object()}).status ==
+          Status::Denied);
+    CHECK(executor.execute({"invalid", "os.test", {{"bad", 1}}}).status ==
+          Status::InvalidArguments);
+    CHECK(requester.calls == 3);
+    CHECK(executions == 3);
+    requester.answer = ApprovalDecision::Cancel;
+    const auto cancelled = executor.execute({"cancel", "os.test", nlohmann::json::object()});
+    CHECK(cancelled.status == Status::Cancelled);
+    REQUIRE(cancelled.error);
+    CHECK(cancelled.error->code == "cancelled");
+    CHECK(executions == 3);
+}
+
+TEST_CASE("manifest rejects malformed permission declarations before module loading") {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "octopus-permission-manifest-test";
+    fs::create_directories(root / "test" / "permissions");
+    for (const auto &permissions : {nlohmann::json::array({"process..exec"}),
+                                    nlohmann::json::array({"process.exec", "process.exec"})}) {
+        nlohmann::json manifest = {{"schema_version", 2},
+                                   {"category", "test"},
+                                   {"name", "permissions"},
+                                   {"description", "test"},
+                                   {"parameters", kSchema},
+                                   {"permissions", permissions},
+                                   {"output_schema", {{"type", "string"}}}};
+        std::ofstream file(root / "test" / "permissions" / "manifest.json");
+        file << manifest.dump();
+        file.close();
+        CHECK_THROWS(loadManifest(root, "test", "permissions"));
+    }
+    fs::remove_all(root);
+}
+
+TEST_CASE("cancellation during approval prevents dispatch even after an allow response") {
+    struct Token final : octopus::core::CancellationToken {
+        bool cancelled = false;
+
+        bool isCancellationRequested() const noexcept override { return cancelled; }
+    } token;
+
+    struct Requester final : ApprovalRequester {
+        Token &token;
+
+        explicit Requester(Token &value) : token(value) {}
+
+        ApprovalDecision request(const ApprovalRequest &,
+                                 const octopus::core::CancellationToken *) const override {
+            token.cancelled = true;
+            return ApprovalDecision::Allow;
+        }
+    } requester(token);
+
+    Registry registry;
+    int executions = 0;
+    REQUIRE(registry.add(
+        {"test", "sensitive", "sensitive", kSchema, {"process.exec"}, {{"type", "string"}}},
+        [&](const auto &, const auto *) {
+            ++executions;
+            return Outcome::success("ok");
+        }));
+    CapabilitySecurityPolicy policy(requester);
+    const auto result =
+        Executor(registry, policy)
+            .execute({"cancel", "test.sensitive", nlohmann::json::object()}, &token);
+    CHECK(result.call_id == "cancel");
+    CHECK(result.status == Status::Cancelled);
+    REQUIRE(result.error);
+    CHECK(result.error->code == "cancelled");
+    CHECK(executions == 0);
+}
+
+TEST_CASE("default authorization decisions never invoke a handler") {
+    struct DefaultPolicy final : SecurityPolicy {
+        AuthorizationDecision authorize(const Definition &, const Call &,
+                                        const octopus::core::CancellationToken *) const override {
+            return {};
+        }
+    } default_policy;
+
+    struct DefaultRequester final : ApprovalRequester {
+        ApprovalDecision request(const ApprovalRequest &,
+                                 const octopus::core::CancellationToken *) const override {
+            return {};
+        }
+    } default_requester;
+
+    Registry registry;
+    int executions = 0;
+    REQUIRE(registry.add(
+        {"test", "sensitive", "sensitive", kSchema, {"process.exec"}, {{"type", "string"}}},
+        [&](const auto &, const auto *) {
+            ++executions;
+            return Outcome::success("ok");
+        }));
+    const Call call{"default", "test.sensitive", nlohmann::json::object()};
+    CapabilitySecurityPolicy capability_policy(default_requester);
+    CHECK(Executor(registry, default_policy).execute(call).status == Status::Denied);
+    CHECK(Executor(registry, capability_policy).execute(call).status == Status::Denied);
+    CHECK(executions == 0);
 }

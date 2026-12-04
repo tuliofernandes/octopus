@@ -28,9 +28,10 @@ TEST_CASE("schema rejects invalid array items before semantic validation and pol
     struct Policy : SecurityPolicy {
         mutable int calls = 0;
 
-        AuthorizationDecision authorize(const Definition &, const Call &) const override {
+        AuthorizationDecision authorize(const Definition &, const Call &,
+                                        const octopus::core::CancellationToken *) const override {
             ++calls;
-            return {true, {}};
+            return {ApprovalDecision::Allow, {}};
         }
     } policy;
 
@@ -89,8 +90,9 @@ TEST_CASE("os exec schema alone rejects NUL but accepts newlines") {
     }));
 
     struct Deny : SecurityPolicy {
-        AuthorizationDecision authorize(const Definition &, const Call &) const override {
-            return {false, "denied"};
+        AuthorizationDecision authorize(const Definition &, const Call &,
+                                        const octopus::core::CancellationToken *) const override {
+            return {ApprovalDecision::Deny, "denied"};
         }
     } deny;
 

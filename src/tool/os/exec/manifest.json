@@ -32,7 +32,7 @@
       }
     ]
   },
-  "permissions": [],
+  "permissions": ["process.exec"],
   "output_schema": {
     "type": "object",
     "properties": {

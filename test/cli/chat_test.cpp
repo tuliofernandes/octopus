@@ -400,3 +400,60 @@ TEST_CASE("CLI chat handles cancelled generation without assistant history", "[c
     CHECK(out.str().empty());
     CHECK(err.str().empty());
 }
+
+TEST_CASE("redirected chat denies tool approval without consuming the next user line", "[chat]") {
+    class Parser final : public octopus::llm::AssistantResponseParser {
+      public:
+        octopus::llm::ParseResult
+        parse(const octopus::llm::RawCompletion &completion) const override {
+            if (completion.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "test.command", {{"command", "id"}}}}});
+            return octopus::llm::ParseResult::success({completion.text});
+        }
+    } parser;
+
+    RecordingCompiler compiler;
+    RecordingBackend backend({successfulCompletion("call"), successfulCompletion("denied"),
+                              successfulCompletion("second response")});
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime runtime(model, backend);
+    octopus::tool::Registry registry;
+    int executions = 0;
+    REQUIRE(registry.add({"test",
+                          "command",
+                          "command",
+                          {{"type", "object"}},
+                          {"process.exec"},
+                          {{"type", "string"}}},
+                         [&](const auto &, const auto *) {
+                             ++executions;
+                             return octopus::tool::Outcome::success("ran");
+                         }));
+    octopus::ApprovalBridge bridge;
+    octopus::tool::CapabilitySecurityPolicy policy(bridge);
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(runtime, registry, executor, {});
+    octopus::CliOptions options;
+    std::istringstream in("run it\nyes\n");
+    std::ostringstream out, err;
+    const auto result = octopus::runCliChat(options, runtime, in, out, err, &chat, &bridge);
+    CHECK(result.exit_code == 0);
+    CHECK(executions == 0);
+    REQUIRE(compiler.conversations.size() == 3);
+    const auto &history = chat.history().messages;
+    bool found_denial = false, found_next_user = false;
+    for (const auto &message : history) {
+        if (message.role == octopus::llm::Role::Tool) {
+            const auto payload = nlohmann::json::parse(message.content);
+            CHECK(payload.at("status") == "denied");
+            CHECK(payload.at("error").at("code") == "permission_denied");
+            found_denial = true;
+        }
+        if (message.role == octopus::llm::Role::User && message.content == "yes")
+            found_next_user = true;
+    }
+    CHECK(found_denial);
+    CHECK(found_next_user);
+    CHECK(out.str().find("second response") != std::string::npos);
+}

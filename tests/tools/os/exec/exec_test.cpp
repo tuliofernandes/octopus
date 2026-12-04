@@ -191,11 +191,12 @@ TEST_CASE("os.exec policy denial and policy exceptions prevent process creation"
         mutable nlohmann::json seen;
         bool fail = false;
 
-        AuthorizationDecision authorize(const Definition &, const Call &call) const override {
+        AuthorizationDecision authorize(const Definition &, const Call &call,
+                                        const octopus::core::CancellationToken *) const override {
             seen = call.arguments;
             if (fail)
                 throw std::runtime_error("policy failure");
-            return {false, "denied"};
+            return {ApprovalDecision::Deny, "denied"};
         }
     } policy;
 
@@ -507,4 +508,39 @@ TEST_CASE("os.exec supports shell redirection and defines whitespace-only comman
     const auto whitespace = executor.execute({"space", "os.exec", {{"command", "   "}}});
     CHECK(whitespace.status == Status::Success);
     CHECK(whitespace.output->at("exit_code") == 0);
+}
+
+TEST_CASE("capability approval gates the real shell and is requested for each call") {
+    struct Requester final : ApprovalRequester {
+        mutable int calls = 0;
+        ApprovalDecision answer = ApprovalDecision::Deny;
+
+        ApprovalDecision request(const ApprovalRequest &,
+                                 const octopus::core::CancellationToken *) const override {
+            ++calls;
+            return answer;
+        }
+    } requester;
+
+    Registry registry;
+    loadTools(registry, TOOL_RESOURCE_ROOT);
+    REQUIRE(registry.find("os.exec"));
+    CHECK(registry.find("os.exec")->definition.permissions ==
+          std::vector<std::string>{"process.exec"});
+    CapabilitySecurityPolicy policy(requester);
+    Executor executor(registry, policy);
+    const auto marker = std::filesystem::temp_directory_path() /
+                        ("octopus-approval-marker-" + std::to_string(getpid()));
+    std::filesystem::remove(marker);
+    const Call call{
+        "approval", "os.exec", {{"command", "printf approved > " + quote(marker.string())}}};
+    const auto denied = executor.execute(call);
+    CHECK(denied.status == Status::Denied);
+    CHECK_FALSE(std::filesystem::exists(marker));
+    requester.answer = ApprovalDecision::Allow;
+    const auto allowed = executor.execute(call);
+    REQUIRE(allowed.status == Status::Success);
+    CHECK(std::filesystem::exists(marker));
+    CHECK(requester.calls == 2);
+    std::filesystem::remove(marker);
 }

@@ -288,8 +288,8 @@ SIGINT/SIGTERM/SIGPIPE dispositions. Cancellation sends SIGKILL to the owned
 group and reaps the direct child. Other exit/error paths retain cleanup
 responsibility through RAII. Descendants escaping the group are not guaranteed
 to stop. No timeout, cwd/env overrides, stdin interaction, PTY, job management,
-sandbox or permission enforcement is implemented. Linux is verified; BSD/macOS
-support is not claimed. Pipe creation uses POSIX `pipe` plus `fcntl`, with
+or sandbox is implemented. Linux is verified; BSD/macOS support is not
+claimed. Pipe creation uses POSIX `pipe` plus `fcntl`, with
 serial launches; atomic descriptor protection for concurrent launches is not
 promised. The descriptor wrapper follows Linux close/EINTR behavior.
 
@@ -333,11 +333,19 @@ prefer local files/interfaces for machine facts, distinguish a local interface I
 from a public-IP lookup, and use a compact default process table. These
 instructions do not guarantee correct commands or factual answers.
 
-`AllowAllSecurityPolicy` deliberately permits valid calls in this controlled
-cycle, as authorized in the implementation plan. This is a temporary exception
-to the explicit-approval product principle; approval and isolation remain
-future security work. Interactive chat executes calls serially with at most
-eight tool rounds per turn. If the round limit is reached or the model emits an
+The CLI authorizes every validated call through `CapabilitySecurityPolicy`.
+`misc.hello_world` declares no capabilities and runs without prompting;
+`os.exec` declares `process.exec` and requires approval for each complete shell
+command. The prompt shows the tool, permissions and JSON-escaped arguments;
+only `y`, `Y`, `yes` or `YES` approves, while Enter and other responses deny.
+Ctrl+C cancels the turn. If stdin or stdout is not an interactive terminal,
+sensitive calls are denied without consuming chat input. Approval is not saved.
+Unknown permissions are denied. Permission declarations have a dotted lowercase
+identifier syntax and may not repeat. This policy assumes trusted in-process
+modules declare their capabilities correctly: it is not a sandbox and shell
+approval permits everything the command can do as the user. `AllowAllSecurityPolicy`
+remains available for explicit embedding and tests. Interactive chat executes
+calls serially with at most eight tool rounds per turn. If the round limit is reached or the model emits an
 invalid response, chat reports the interruption and accepts another question.
 Previously executed calls and their correlated results remain in the session;
 the rejected proposal is not executed. Compilation or inference failures remain
