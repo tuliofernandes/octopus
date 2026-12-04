@@ -1,0 +1,9 @@
+{
+  "schema_version": 2,
+  "category": "test",
+  "name": "invalid_output",
+  "description": "Test fixture returning an incompatible output.",
+  "parameters": {"type": "object", "additionalProperties": false},
+  "permissions": [],
+  "output_schema": {"type": "string"}
+}

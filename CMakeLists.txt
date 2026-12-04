@@ -11,6 +11,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_program(CLANG_FORMAT_EXE NAMES clang-format)
 
 set(OCTOPUS_FORMAT_SOURCES
+        test/tool/support/conformance.hpp
+        test/tool/support/conformance.cpp
+        test/tool/conformance_test.cpp
+        test/tool/fixtures/invalid_output/main.cpp
         include/octopus/chat/runtime.hpp
         src/chat/runtime.cpp
         test/chat/runtime_test.cpp
@@ -87,10 +91,14 @@ if(CLANG_FORMAT_EXE)
                 COMMENT "Checking Octopus C++ formatting")
 endif()
 
+include(CTest)
+include(cmake/ToolModules.cmake)
 include(cmake/InferenceBackends.cmake)
 
 # find Catch2 - if configured Conan2 will be used as dependency provider
-find_package(Catch2 REQUIRED)
+if(BUILD_TESTING)
+        find_package(Catch2 REQUIRED)
+endif()
 find_package(md4c REQUIRED CONFIG)
 find_package(nlohmann_json REQUIRED CONFIG)
 find_package(nlohmann_json_schema_validator REQUIRED CONFIG)
@@ -114,15 +122,9 @@ target_compile_features(octopus_cli PUBLIC cxx_std_17)
 target_compile_options(octopus_cli PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 add_library(octopus_tool STATIC src/tool/schema.cpp src/tool/tool.cpp src/tool/manifest.cpp src/tool/resources.cpp src/tool/loader.cpp)
-file(COPY src/tool/ DESTINATION ${CMAKE_BINARY_DIR}/share/octopus/tools FILES_MATCHING PATTERN "manifest.json")
-install(DIRECTORY src/tool/ DESTINATION share/octopus/tools FILES_MATCHING PATTERN "manifest.json")
-add_library(octopus_tool_hello_world MODULE src/tool/misc/hello_world/main.cpp)
-target_include_directories(octopus_tool_hello_world PRIVATE include)
-target_compile_features(octopus_tool_hello_world PRIVATE cxx_std_17)
-target_compile_options(octopus_tool_hello_world PRIVATE -Wall -Wextra -Wpedantic -Werror)
-target_link_libraries(octopus_tool_hello_world PRIVATE nlohmann_json::nlohmann_json)
-set_target_properties(octopus_tool_hello_world PROPERTIES PREFIX "" OUTPUT_NAME "tool" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/share/octopus/tools/misc/hello_world")
-install(TARGETS octopus_tool_hello_world LIBRARY DESTINATION share/octopus/tools/misc/hello_world)
+octopus_add_tool(octopus_tool_hello_world CATEGORY misc NAME hello_world
+        SOURCES src/tool/misc/hello_world/main.cpp
+        CONFORMANCE tests/tools/misc/hello_world/hello_world_test.cpp)
 target_compile_definitions(octopus_tool PRIVATE OCTOPUS_MODULE_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}")
 target_link_libraries(octopus_tool PUBLIC ${CMAKE_DL_LIBS} PRIVATE nlohmann_json_schema_validator::validator)
 target_include_directories(octopus_tool PUBLIC include)
@@ -131,13 +133,10 @@ target_link_libraries(octopus_tool PUBLIC nlohmann_json::nlohmann_json)
 target_compile_options(octopus_tool PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 
-add_library(octopus_tool_os_exec MODULE src/tool/os/exec/main.cpp src/tool/os/exec/process_posix.cpp)
-target_include_directories(octopus_tool_os_exec PRIVATE include)
-target_compile_features(octopus_tool_os_exec PRIVATE cxx_std_17)
-target_compile_options(octopus_tool_os_exec PRIVATE -Wall -Wextra -Wpedantic -Werror)
-target_link_libraries(octopus_tool_os_exec PRIVATE nlohmann_json::nlohmann_json)
-set_target_properties(octopus_tool_os_exec PROPERTIES PREFIX "" OUTPUT_NAME "tool" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/share/octopus/tools/os/exec")
-install(TARGETS octopus_tool_os_exec LIBRARY DESTINATION share/octopus/tools/os/exec)
+octopus_add_tool(octopus_tool_os_exec CATEGORY os NAME exec
+        SOURCES src/tool/os/exec/main.cpp src/tool/os/exec/process_posix.cpp
+        CONFORMANCE tests/tools/os/exec/exec_test.cpp)
+get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 
 add_library(octopus_llm STATIC
         src/llm/completion.cpp
@@ -184,7 +183,7 @@ target_link_libraries(octopus_inference_llama_cpp PUBLIC octopus_llm PRIVATE lla
 target_compile_options(octopus_inference_llama_cpp PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 add_executable(octo apps/octo/main.cpp apps/octo/chat_session.cpp)
-add_dependencies(octo octopus_tool_hello_world octopus_tool_os_exec)
+add_dependencies(octo ${OCTOPUS_TOOL_TARGETS})
 target_include_directories(octo PRIVATE include src)
 target_compile_features(octo PUBLIC cxx_std_17)
 target_link_libraries(octo PRIVATE
@@ -194,12 +193,13 @@ target_link_libraries(octo PRIVATE
 
 target_compile_options(octo PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
-# Enable testing
-include(CTest)
+# Testing is configured before module declarations so conformance is mandatory when enabled.
 
 
 
 if(BUILD_TESTING)
+        add_test(NAME tool-module-registration
+                COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake/tool_modules_test.cmake)
         add_test(NAME inference-backend-policy
                 COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake/inference_backends_test.cmake)
 endif()

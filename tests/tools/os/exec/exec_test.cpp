@@ -1,4 +1,5 @@
 #include "octopus/tool/tool.hpp"
+#include "tool/support/conformance.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
@@ -30,6 +31,27 @@ std::string fixture(const std::vector<std::string> &args) {
 }
 
 } /* namespace */
+
+TEST_CASE("os.exec meets its tool contract", "[tool-conformance][os.exec]") {
+    octopus::test::checkConformance(
+        TOOL_RESOURCE_ROOT, "os.exec",
+        {{"successful command",
+          {{"command", "printf octopus-conformance"}},
+          Status::Success,
+          [](const Result &result) {
+              REQUIRE(result.output);
+              CHECK(result.output->at("exit_code") == 0);
+              CHECK(result.output->at("stdout") == "octopus-conformance");
+              CHECK(result.output->at("stderr") == "");
+          }},
+         {"missing command", nlohmann::json::object(), Status::InvalidArguments},
+         {"nonzero exit", {{"command", "exit 7"}}, Status::Failure, [](const Result &result) {
+              REQUIRE(result.output);
+              REQUIRE(result.error);
+              CHECK(result.output->at("exit_code") == 7);
+              CHECK(result.error->code == "os.exec.nonzero_exit");
+          }}});
+}
 
 TEST_CASE("os.exec preserves shell quoting separate streams and nonzero exit") {
     Registry registry;

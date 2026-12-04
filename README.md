@@ -357,6 +357,37 @@ cmake --build build --target octopus_tool_tests
 ./build/test/octopus_tool_tests
 ```
 
+New distributed tools use one CMake registration for their module, manifest and
+conformance sources:
+
+```cmake
+octopus_add_tool(octopus_tool_fs_read CATEGORY fs NAME read
+        SOURCES src/tool/fs/read/main.cpp
+        CONFORMANCE tests/tools/fs/read/read_test.cpp)
+```
+
+With `BUILD_TESTING=ON`, conformance sources are required. Their Catch2 case uses
+`[tool-conformance][fs.read]` and calls `octopus::test::checkConformance` from
+`test/tool/support/conformance.hpp`. Supply named argument scenarios, expected
+statuses and optional result assertions. Include invalid arguments and at least
+one invocation with valid arguments; the helper also checks policy denial and
+cancellation before execution, call correlation and the common result envelope.
+The builtin cases include successful results; operational failures can preserve
+validated partial output. Keep process lifecycle and other tool-specific tests
+alongside these cases.
+
+Each registered identity has a CTest gate; no matching tagged cases fails the
+check instead of silently passing an empty source. An ABI-v4 negative fixture
+exercises output-schema rejection through the real loader/executor. These tests
+verify supplied scenarios, not every possible handler result or native-code
+isolation. Fixtures are not installed, and `BUILD_TESTING=OFF` does not require
+finding Catch2 in CMake (the existing Conan requirements remain unchanged). Run
+the conformance gates with:
+
+```bash
+ctest --test-dir build -R 'tool-conformance|tool-module-registration' --output-on-failure
+```
+
 The Qwen XML parser receives the advertised catalog, preserving declared string
 parameters and JSON-decoding explicitly non-string types. This preserves structured non-string parameters for tools that declare them;
 schema enforcement remains in the executor. Other parsers can retain their existing context-free implementation.

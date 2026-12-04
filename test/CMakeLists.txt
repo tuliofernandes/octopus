@@ -47,8 +47,17 @@ target_compile_features(octopus_model_completion_probe PRIVATE cxx_std_17)
 target_compile_options(octopus_model_completion_probe PRIVATE
         -Wall -Wextra -Wpedantic -Werror)
 
-add_executable(octopus_tool_tests tool/tool_test.cpp tool/schema_test.cpp tool/activity_test.cpp ../tests/tools/misc/hello_world/hello_world_test.cpp)
-add_dependencies(octopus_tool_tests octopus_tool_hello_world)
+get_property(tool_conformance_sources GLOBAL PROPERTY OCTOPUS_TOOL_CONFORMANCE_SOURCES)
+get_property(tool_identities GLOBAL PROPERTY OCTOPUS_TOOL_IDENTITIES)
+add_executable(octopus_tool_tests tool/tool_test.cpp tool/schema_test.cpp tool/activity_test.cpp
+        tool/support/conformance.cpp tool/conformance_test.cpp ${tool_conformance_sources})
+target_include_directories(octopus_tool_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(octopus_tool_tests ${OCTOPUS_TOOL_TARGETS})
+foreach(identity IN LISTS tool_identities)
+        add_test(NAME tool-conformance-${identity}
+                COMMAND octopus_tool_tests "[tool-conformance][${identity}]")
+        set_tests_properties(tool-conformance-${identity} PROPERTIES TIMEOUT 20)
+endforeach()
 target_link_libraries(octopus_tool_tests PRIVATE octopus_tool Catch2::Catch2WithMain)
 target_compile_features(octopus_tool_tests PRIVATE cxx_std_17)
 target_compile_definitions(octopus_tool_tests PRIVATE TOOL_RESOURCE_ROOT="${CMAKE_BINARY_DIR}/share/octopus/tools" TOOL_MODULE_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}")
@@ -57,7 +66,7 @@ target_sources(octopus_tests PRIVATE chat/runtime_test.cpp)
 target_link_libraries(octopus_tests PRIVATE octopus_chat)
 
 add_executable(octopus_tool_call_probe EXCLUDE_FROM_ALL integration/tool_call_probe.cpp)
-add_dependencies(octopus_tool_call_probe octopus_tool_hello_world)
+add_dependencies(octopus_tool_call_probe ${OCTOPUS_TOOL_TARGETS})
 target_include_directories(octopus_tool_call_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(octopus_tool_call_probe PRIVATE octopus_chat octopus_cli_modes octopus_model_alibaba_qwen35 octopus_inference_llama_cpp)
 target_compile_features(octopus_tool_call_probe PRIVATE cxx_std_17)
@@ -69,11 +78,23 @@ target_link_libraries(octopus_legacy_tool PRIVATE nlohmann_json::nlohmann_json)
 add_dependencies(octopus_tool_tests octopus_legacy_tool)
 target_compile_definitions(octopus_tool_tests PRIVATE LEGACY_MODULE_PATH="$<TARGET_FILE:octopus_legacy_tool>")
 add_executable(octopus_process_fixture ../tests/tools/os/exec/process_fixture.cpp)
-target_sources(octopus_tool_tests PRIVATE ../tests/tools/os/exec/exec_test.cpp)
 add_dependencies(octopus_tool_tests octopus_process_fixture)
 target_compile_definitions(octopus_tool_tests PRIVATE PROCESS_FIXTURE="$<TARGET_FILE:octopus_process_fixture>")
-add_dependencies(octopus_tests octopus_tool_os_exec octopus_tool_hello_world octopus_process_fixture)
+add_dependencies(octopus_tests ${OCTOPUS_TOOL_TARGETS} octopus_process_fixture)
 target_compile_definitions(octopus_tests PRIVATE TOOL_RESOURCE_ROOT="${CMAKE_BINARY_DIR}/share/octopus/tools" PROCESS_FIXTURE="$<TARGET_FILE:octopus_process_fixture>")
 
-add_dependencies(octopus_tool_tests octopus_tool_os_exec)
-add_dependencies(octopus_tool_call_probe octopus_tool_os_exec)
+
+add_library(octopus_invalid_output_tool MODULE tool/fixtures/invalid_output/main.cpp)
+target_include_directories(octopus_invalid_output_tool PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_compile_features(octopus_invalid_output_tool PRIVATE cxx_std_17)
+target_link_libraries(octopus_invalid_output_tool PRIVATE nlohmann_json::nlohmann_json)
+set(fixture_root "${CMAKE_CURRENT_BINARY_DIR}/tool-fixtures")
+set_target_properties(octopus_invalid_output_tool PROPERTIES PREFIX "" OUTPUT_NAME "tool"
+        LIBRARY_OUTPUT_DIRECTORY "${fixture_root}/test/invalid_output")
+configure_file(tool/fixtures/invalid_output/manifest.json
+        "${fixture_root}/test/invalid_output/manifest.json" COPYONLY)
+add_dependencies(octopus_tool_tests octopus_invalid_output_tool)
+target_compile_definitions(octopus_tool_tests PRIVATE CONFORMANCE_FIXTURE_ROOT="${fixture_root}")
+add_test(NAME tool-conformance-missing-cases
+        COMMAND ${CMAKE_COMMAND} "-DTOOL_TEST_EXECUTABLE=$<TARGET_FILE:octopus_tool_tests>"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tool_conformance_gate_test.cmake)
