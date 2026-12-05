@@ -71,10 +71,6 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
         !isatty(STDOUT_FILENO))
         return tool::ApprovalDecision::Deny;
 
-    ScopedNonblockingInput input_mode;
-    if (!input_mode.active())
-        return tool::ApprovalDecision::Deny;
-
     std::string prompt;
     try {
         prompt = formatApprovalRequest(request);
@@ -86,43 +82,52 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
     if (!out_)
         return tool::ApprovalDecision::Deny;
 
-    std::string answer;
-    bool too_long = false;
     tool::ApprovalDecision decision = tool::ApprovalDecision::Deny;
-    for (;;) {
-        if (isCancelled(token)) {
-            decision = tool::ApprovalDecision::Cancel;
-            break;
-        }
-        pollfd descriptor{STDIN_FILENO, POLLIN, 0};
-        const int ready = poll(&descriptor, 1, 100);
-        if (ready < 0) {
-            if (errno == EINTR)
+    bool input_unavailable = false;
+    {
+        /**
+         * stdin and stdout can share file status flags, so change them only while reading.
+         */
+        ScopedNonblockingInput input_mode;
+        input_unavailable = !input_mode.active();
+        std::string answer;
+        bool too_long = false;
+        while (!input_unavailable) {
+            if (isCancelled(token)) {
+                decision = tool::ApprovalDecision::Cancel;
+                break;
+            }
+            pollfd descriptor{STDIN_FILENO, POLLIN, 0};
+            const int ready = poll(&descriptor, 1, 100);
+            if (ready < 0) {
+                if (errno == EINTR)
+                    continue;
+                break;
+            }
+            if (!ready)
                 continue;
-            break;
+            if (descriptor.revents & (POLLERR | POLLNVAL))
+                break;
+            char byte;
+            const ssize_t size = read(STDIN_FILENO, &byte, 1);
+            if (size <= 0) {
+                if (size < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+                    continue;
+                break;
+            }
+            if (byte == '\n') {
+                if (!too_long &&
+                    (answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"))
+                    decision = tool::ApprovalDecision::Allow;
+                break;
+            }
+            if (answer.size() < 16)
+                answer.push_back(byte);
+            else
+                too_long = true;
         }
-        if (!ready)
-            continue;
-        if (descriptor.revents & (POLLERR | POLLNVAL))
-            break;
-        char byte;
-        const ssize_t size = read(STDIN_FILENO, &byte, 1);
-        if (size <= 0) {
-            if (size < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
-                continue;
-            break;
-        }
-        if (byte == '\n') {
-            if (!too_long && (answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"))
-                decision = tool::ApprovalDecision::Allow;
-            break;
-        }
-        if (answer.size() < 16)
-            answer.push_back(byte);
-        else
-            too_long = true;
     }
-    if (decision == tool::ApprovalDecision::Cancel)
+    if (input_unavailable || decision == tool::ApprovalDecision::Cancel)
         out_ << '\n' << std::flush;
     if (show_spinner_ && decision != tool::ApprovalDecision::Cancel)
         renderer_.startSpinner();

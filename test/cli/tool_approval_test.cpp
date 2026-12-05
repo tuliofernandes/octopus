@@ -1,7 +1,17 @@
 #include "octopus/cli/tool_approval.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
+#include <iostream>
+#include <poll.h>
 #include <sstream>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
 
 using namespace octopus;
 
@@ -74,4 +84,101 @@ TEST_CASE("a cancelled request never invokes the approval callback") {
     CHECK(bridge.request({identity, permissions, arguments}, &token) ==
           tool::ApprovalDecision::Cancel);
     CHECK_FALSE(invoked);
+}
+
+TEST_CASE("approval displays a long command when terminal descriptors share flags",
+          "[approval][pty]") {
+    struct Terminal {
+        int master = -1;
+        int slave = -1;
+        pid_t child = -1;
+
+        ~Terminal() {
+            if (child > 0) {
+                kill(child, SIGKILL);
+                while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+                }
+            }
+            if (slave >= 0)
+                close(slave);
+            if (master >= 0)
+                close(master);
+        }
+    } terminal;
+
+    terminal.master = posix_openpt(O_RDWR | O_NOCTTY);
+    REQUIRE(terminal.master >= 0);
+    REQUIRE(grantpt(terminal.master) == 0);
+    REQUIRE(unlockpt(terminal.master) == 0);
+    const char *name = ptsname(terminal.master);
+    REQUIRE(name != nullptr);
+    terminal.slave = open(name, O_RDWR | O_NOCTTY);
+    REQUIRE(terminal.slave >= 0);
+    const std::string command(100000, 'x');
+    const std::string identity = "os.exec";
+    const std::vector<std::string> permissions{"process.exec"};
+    const nlohmann::json arguments = {{"command", command}};
+    const auto expected = formatApprovalRequest({identity, permissions, arguments});
+    std::cout.flush();
+    std::cerr.flush();
+    terminal.child = fork();
+    REQUIRE(terminal.child >= 0);
+    if (terminal.child == 0) {
+        close(terminal.master);
+        if (dup2(terminal.slave, STDIN_FILENO) < 0 || dup2(terminal.slave, STDOUT_FILENO) < 0)
+            _exit(2);
+        close(terminal.slave);
+        const int before = fcntl(STDIN_FILENO, F_GETFL);
+        TranscriptRenderer renderer(std::cout, {});
+        TerminalApprovalRequester requester(std::cin, std::cout, renderer, true);
+        const auto decision = requester.request({identity, permissions, arguments}, nullptr);
+        const int after_in = fcntl(STDIN_FILENO, F_GETFL);
+        const int after_out = fcntl(STDOUT_FILENO, F_GETFL);
+        _exit(decision == tool::ApprovalDecision::Allow && before >= 0 && before == after_in &&
+                      before == after_out && std::cout.good()
+                  ? 0
+                  : 3);
+    }
+    close(terminal.slave);
+    terminal.slave = -1;
+    /**
+     * Let a long write encounter PTY backpressure before draining it.
+     */
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    std::string received;
+    while (received.find("[y/N] ") == std::string::npos &&
+           std::chrono::steady_clock::now() < deadline) {
+        pollfd descriptor{terminal.master, POLLIN, 0};
+        const int ready = poll(&descriptor, 1, 100);
+        if (ready < 0 && errno == EINTR)
+            continue;
+        REQUIRE(ready >= 0);
+        if (!ready)
+            continue;
+        char buffer[4096];
+        const ssize_t size = read(terminal.master, buffer, sizeof(buffer));
+        if (size <= 0)
+            break;
+        received.append(buffer, static_cast<std::size_t>(size));
+    }
+    /**
+     * The terminal translates line feeds to CRLF.
+     */
+    std::string normalized;
+    for (char ch : received)
+        if (ch != '\r')
+            normalized += ch;
+    REQUIRE(normalized.size() == expected.size());
+    REQUIRE(normalized.compare(expected) == 0);
+    REQUIRE(write(terminal.master, "y\n", 2) == 2);
+    int status = 0;
+    pid_t waited = 0;
+    while (std::chrono::steady_clock::now() < deadline &&
+           (waited = waitpid(terminal.child, &status, WNOHANG)) == 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    REQUIRE(waited == terminal.child);
+    terminal.child = -1;
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
 }
