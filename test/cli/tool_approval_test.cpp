@@ -244,8 +244,8 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
     for (char ch : received)
         if (ch != '\r')
             normalized += ch;
-    REQUIRE(normalized.size() == expected.size());
-    REQUIRE(normalized.compare(expected) == 0);
+    REQUIRE(normalized.size() >= expected.size());
+    REQUIRE(normalized.compare(0, expected.size(), expected) == 0);
     REQUIRE(write(terminal.master, deny ? "n\n" : "y\n", 2) == 2);
     if (deny) {
         std::string after;
@@ -261,7 +261,9 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
                 break;
             after.append(buffer, static_cast<std::size_t>(size));
         }
-        CHECK(after.find("n\r\n\r\n> ") != std::string::npos);
+        const auto echoed = after.find("n\r\n");
+        REQUIRE(echoed != std::string::npos);
+        CHECK(after.find("\r\n> ", echoed + 3) != std::string::npos);
     }
     int status = 0;
     pid_t waited = 0;

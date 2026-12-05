@@ -222,7 +222,8 @@ TEST_CASE("CLI chat clears its spinner before one highlighted Markdown response"
                        "\r\x1b[2K\x1b[0m\r\x1b[1A\n"
                        "\x1b[48;2;16;24;32m"
                        "\x1b[1;36;48;2;16;24;32mFinal answer\x1b[0m"
-                       "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n\n> ");
+                       "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n"
+                       "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n> ");
     CHECK(out.str().find("raw protocol text") == std::string::npos);
     CHECK(out.str().find("Thought for") == std::string::npos);
     CHECK(err.str().empty());

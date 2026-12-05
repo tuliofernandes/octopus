@@ -15,11 +15,18 @@ namespace octopus {
 
 namespace {
 
-void ensureTranscriptEnding(std::string &output) {
+std::string responseEmptyLine(const TerminalCapabilities &capabilities) {
+    const auto background = capabilities.interactive_session && capabilities.erase_line
+                                ? cli_detail::responseBackgroundPrefix(capabilities)
+                                : std::string{};
+    return background.empty() ? std::string("\n") : background + "\x1b[K\x1b[0m\n";
+}
+
+void ensureTranscriptEnding(std::string &output, const TerminalCapabilities &capabilities) {
     while (!output.empty() && output.back() == '\n') {
         output.pop_back();
     }
-    output += "\n\n";
+    output += "\n" + responseEmptyLine(capabilities);
 }
 
 } /* namespace */
@@ -45,6 +52,19 @@ TranscriptRenderer::TranscriptRenderer(std::ostream &out, TerminalCapabilities c
       spinner_interval_(std::max(spinner_interval, std::chrono::milliseconds{1})) {}
 
 TranscriptRenderer::~TranscriptRenderer() noexcept { clearActivity(); }
+
+void TranscriptRenderer::beginTurn() {
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    response_started_ = false;
+    tool_completed_ = false;
+}
+
+void TranscriptRenderer::beginApproval() {
+    stopSpinner();
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    out_ << (response_started_ ? responseEmptyLine(capabilities_) : std::string("\n"));
+    response_started_ = true;
+}
 
 void TranscriptRenderer::showThinking() {
     stopSpinner();
@@ -74,7 +94,7 @@ void TranscriptRenderer::startSpinner() {
         tool_completed_ = false;
         spinner_separator_visible_ = true;
         spinner_separator_width_ = width;
-        out_.write("\n", 1);
+        out_ << (response_started_ ? responseEmptyLine(capabilities_) : std::string("\n"));
         detail_disabled_ = false;
         {
             std::lock_guard<std::mutex> detail_lock(detail_mutex_);
@@ -110,6 +130,7 @@ void TranscriptRenderer::updateActivity(std::string_view label) {
         else
             spinner_separator_visible_ = false;
     }
+    response_started_ = true;
     activity_label_ = std::move(text);
     writeActivityLocked((capabilities_.utf8 ? "• " : "* ") + activity_label_, false);
 }
@@ -276,7 +297,7 @@ void TranscriptRenderer::renderAssistant(std::string_view markdown) {
     } else {
         encoded = sanitized;
     }
-    ensureTranscriptEnding(encoded);
+    ensureTranscriptEnding(encoded, capabilities_);
     if (capabilities_.interactive_session) {
         const auto background =
             tool_completed_ ? cli_detail::responseBackgroundPrefix(capabilities_) : std::string{};
@@ -467,7 +488,8 @@ void TranscriptRenderer::runSpinner() noexcept {
             if (activity_label_.empty() && !spinner_separator_visible_) {
                 const auto width = currentWidth();
                 if (width && *width >= 4) {
-                    out_.write("\n", 1);
+                    out_ << (response_started_ ? responseEmptyLine(capabilities_)
+                                               : std::string("\n"));
                     spinner_separator_width_ = width;
                     spinner_separator_visible_ = true;
                 }

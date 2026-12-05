@@ -127,6 +127,8 @@ class TranscriptRenderer final {
     TranscriptRenderer &operator=(TranscriptRenderer &&) = delete;
     ~TranscriptRenderer() noexcept;
 
+    void beginTurn();
+    void beginApproval();
     void showThinking();
     void finishThinking(std::chrono::steady_clock::duration elapsed);
     void startSpinner();
@@ -157,6 +159,7 @@ class TranscriptRenderer final {
     bool activity_visible_ = false;
     bool spinner_separator_visible_ = false;
     bool tool_completed_ = false;
+    bool response_started_ = false;
     std::optional<std::size_t> spinner_separator_width_;
     std::string activity_label_;
     std::mutex detail_mutex_;

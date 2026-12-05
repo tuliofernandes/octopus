@@ -237,6 +237,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         llm::CompletionRequest request = makeConversationRequest(options, conversation);
         ScopedGenerationCancelHandler cancel_handler;
         request.cancellation = &cancel_handler.token();
+        renderer.beginTurn();
         if (!debug_tools)
             renderer.startSpinner();
         ToolActivity activity(renderer);

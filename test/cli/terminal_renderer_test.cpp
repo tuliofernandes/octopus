@@ -963,3 +963,29 @@ TEST_CASE("activity output trims multibyte text at character boundaries") {
     CHECK(octopus::sanitizeTerminalText(out.str()).find("\xef\xbf\xbd") == std::string::npos);
     renderer.stopSpinner();
 }
+
+TEST_CASE("response background spans approval activity and final empty line") {
+    std::ostringstream out;
+    auto caps = enhancedCapabilities();
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    const std::string background = "\x1b[48;2;30;36;44m";
+    const std::string empty_row = background + "\x1b[K\x1b[0m\n";
+    renderer.beginTurn();
+    renderer.startSpinner();
+    renderer.beginApproval();
+    out << "approval\n";
+    renderer.startSpinner();
+    renderer.updateActivity("Running command");
+    renderer.finishActivity("1ms.", false);
+    renderer.beginApproval();
+    out << "approval again\n";
+    renderer.startSpinner();
+    renderer.updateActivity("Running again");
+    renderer.finishActivity("1ms.", false);
+    renderer.renderAssistant("answer");
+    renderer.finishTurn();
+    const auto text = out.str();
+    CHECK(text.find("approval\n" + empty_row) != std::string::npos);
+    CHECK(text.find("1ms.\x1b[K\x1b[0m\n" + empty_row + "approval again") != std::string::npos);
+    CHECK(text.find("answer\x1b[K\x1b[0m\n" + empty_row) != std::string::npos);
+}

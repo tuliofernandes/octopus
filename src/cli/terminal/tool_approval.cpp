@@ -154,8 +154,9 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
     } catch (...) {
         return tool::ApprovalDecision::Deny;
     }
-    renderer_.stopSpinner();
-    out_ << '\n' << prompt << std::flush;
+    renderer_.beginApproval();
+    out_ << prompt << cli_detail::responseBackgroundPrefix(capabilities_)
+         << cli_detail::mutedForegroundPrefix(capabilities_) << std::flush;
     if (!out_)
         return tool::ApprovalDecision::Deny;
 
@@ -204,6 +205,8 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
                 too_long = true;
         }
     }
+    if (capabilities_.sgr_attributes)
+        out_ << "\x1b[0m";
     if (input_unavailable || decision != tool::ApprovalDecision::Allow)
         out_ << '\n' << std::flush;
     if (show_spinner_ && decision != tool::ApprovalDecision::Cancel)
