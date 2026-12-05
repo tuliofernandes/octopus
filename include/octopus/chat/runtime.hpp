@@ -18,6 +18,7 @@ using GenerationTrace =
 enum class TurnStatus {
     Completed,
     Cancelled,
+    Denied,
     InterruptedBudget,
     InterruptedProtocol,
     InfrastructureFailure

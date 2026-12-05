@@ -264,6 +264,64 @@ TEST_CASE("chat preserves completed results and cancels later calls") {
     CHECK(compiler.requests[1].messages[3].content.find("cancelled") != std::string::npos);
 }
 
+TEST_CASE("chat ends the turn after a denial and skips subsequent calls") {
+    struct BatchParser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"", "misc.hello", nlohmann::json::object()},
+                      {"", "misc.hello", nlohmann::json::object()},
+                      {"", "misc.hello", nlohmann::json::object()}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    struct DenySecond : octopus::tool::SecurityPolicy {
+        mutable int calls = 0;
+
+        octopus::tool::AuthorizationDecision
+        authorize(const octopus::tool::Definition &, const octopus::tool::Call &,
+                  const octopus::core::CancellationToken *) const override {
+            return {++calls == 2 ? octopus::tool::ApprovalDecision::Deny
+                                 : octopus::tool::ApprovalDecision::Allow,
+                    ""};
+        }
+    } policy;
+
+    Compiler compiler;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int executions = 0;
+    REQUIRE(registry.add({"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+                         [&](const auto &, const auto *) {
+                             ++executions;
+                             return octopus::tool::Outcome::success("done");
+                         }));
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    auto result = chat.turn("first", nullptr);
+    REQUIRE(backend.calls == 1);
+    CHECK(result.status == octopus::chat::TurnStatus::Denied);
+    CHECK(executions == 1);
+    CHECK(policy.calls == 2);
+    const auto &history = chat.history().messages;
+    REQUIRE(history.size() == 5);
+    for (std::size_t i = 0; i < 3; ++i)
+        CHECK(history[1].tool_calls[i].id == history[2 + i].tool_call_id);
+    CHECK(nlohmann::json::parse(history[2].content).at("status") == "success");
+    CHECK(nlohmann::json::parse(history[3].content).at("status") == "denied");
+    CHECK(nlohmann::json::parse(history[4].content).at("status") == "cancelled");
+    auto next = chat.turn("next", nullptr);
+    REQUIRE(next.hasValue());
+    CHECK(next.value().response.text == "done");
+    CHECK(backend.calls == 2);
+    REQUIRE(compiler.requests.size() == 2);
+    CHECK(compiler.requests[1].messages.back().content == "next");
+}
+
 TEST_CASE("rejected calls return correlated outcomes for the model") {
     struct Parser : octopus::llm::AssistantResponseParser {
         octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
@@ -305,8 +363,8 @@ TEST_CASE("rejected calls return correlated outcomes for the model") {
     octopus::chat::Runtime chat(llm, registry, executor, {});
     auto result = chat.turn("call", nullptr);
     REQUIRE(result.hasValue());
-    REQUIRE(compiler.requests.size() == 2);
-    const auto &messages = compiler.requests[1].messages;
+    REQUIRE(compiler.requests.size() == 1);
+    const auto &messages = chat.history().messages;
     REQUIRE(messages.size() == 5);
     const auto unknown = nlohmann::json::parse(messages[2].content);
     const auto invalid = nlohmann::json::parse(messages[3].content);

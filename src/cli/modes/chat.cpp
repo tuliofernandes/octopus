@@ -194,7 +194,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
     ChatRunResult result;
     llm::Conversation conversation;
     const bool interactive_session = presentation.capabilities.interactive_session;
-    const bool color = presentation.capabilities.color;
+    const auto approval_capabilities = presentation.capabilities;
     InputEditor input_editor(in, out,
                              interactive_session
                                  ? InputEditorPrompts{kUserPrompt, kContinuationPrompt}
@@ -204,7 +204,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
     ApprovalBridge fallback_bridge;
     ApprovalBridge &bridge = approval_bridge ? *approval_bridge : fallback_bridge;
     TerminalApprovalRequester requester(in, out, renderer, interactive_session, !debug_tools,
-                                        color);
+                                        approval_capabilities);
     auto approval_guard = bridge.attach([&](const auto &approval, const auto *token) {
         return requester.request(approval, token);
     });
@@ -255,6 +255,12 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
             return {status, std::move(completion)};
         }();
         auto completion = std::move(turn.completion);
+        if (turn.status == chat::TurnStatus::Denied) {
+            renderer.clearActivity();
+            conversation.messages.pop_back();
+            result.last_completion = std::move(completion);
+            continue;
+        }
         if (turn.status == chat::TurnStatus::InterruptedBudget ||
             turn.status == chat::TurnStatus::InterruptedProtocol) {
             renderer.clearActivity();

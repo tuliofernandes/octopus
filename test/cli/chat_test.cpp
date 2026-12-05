@@ -414,8 +414,8 @@ TEST_CASE("redirected chat denies tool approval without consuming the next user 
     } parser;
 
     RecordingCompiler compiler;
-    RecordingBackend backend({successfulCompletion("call"), successfulCompletion("denied"),
-                              successfulCompletion("second response")});
+    RecordingBackend backend(
+        {successfulCompletion("call"), successfulCompletion("second response")});
     octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
     octopus::llm::Runtime runtime(model, backend);
     octopus::tool::Registry registry;
@@ -440,7 +440,7 @@ TEST_CASE("redirected chat denies tool approval without consuming the next user 
     const auto result = octopus::runCliChat(options, runtime, in, out, err, &chat, &bridge);
     CHECK(result.exit_code == 0);
     CHECK(executions == 0);
-    REQUIRE(compiler.conversations.size() == 3);
+    REQUIRE(compiler.conversations.size() == 2);
     const auto &history = chat.history().messages;
     bool found_denial = false, found_next_user = false;
     for (const auto &message : history) {
@@ -455,5 +455,5 @@ TEST_CASE("redirected chat denies tool approval without consuming the next user 
     }
     CHECK(found_denial);
     CHECK(found_next_user);
-    CHECK(out.str().find("second response") != std::string::npos);
+    CHECK(out.str() == "second response\n\n");
 }

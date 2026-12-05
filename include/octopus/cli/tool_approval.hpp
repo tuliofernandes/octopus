@@ -6,6 +6,7 @@
 #include <functional>
 #include <iosfwd>
 #include <string>
+#include <utility>
 
 namespace octopus {
 
@@ -45,14 +46,16 @@ class ApprovalBridge final : public tool::ApprovalRequester {
 /**
  * All dynamic fields are escaped and the complete arguments remain visible.
  */
-std::string formatApprovalRequest(const tool::ApprovalRequest &request, bool color = false);
+std::string formatApprovalRequest(const tool::ApprovalRequest &request,
+                                  const TerminalCapabilities &capabilities = {});
 
 class TerminalApprovalRequester final : public tool::ApprovalRequester {
   public:
     TerminalApprovalRequester(std::istream &in, std::ostream &out, TranscriptRenderer &renderer,
-                              bool interactive, bool show_spinner = false, bool color = false)
+                              bool interactive, bool show_spinner = false,
+                              TerminalCapabilities capabilities = {})
         : in_(in), out_(out), renderer_(renderer), interactive_(interactive),
-          show_spinner_(show_spinner), color_(color) {}
+          show_spinner_(show_spinner), capabilities_(std::move(capabilities)) {}
 
     tool::ApprovalDecision request(const tool::ApprovalRequest &request,
                                    const core::CancellationToken *token) const override;
@@ -63,7 +66,7 @@ class TerminalApprovalRequester final : public tool::ApprovalRequester {
     TranscriptRenderer &renderer_;
     bool interactive_;
     bool show_spinner_;
-    bool color_;
+    TerminalCapabilities capabilities_;
 };
 
 } /* namespace octopus */

@@ -1,5 +1,7 @@
 #include "octopus/cli/tool_approval.hpp"
 
+#include "cli/terminal/text.hpp"
+
 #include <cerrno>
 #include <fcntl.h>
 #include <iostream>
@@ -74,15 +76,20 @@ tool::ApprovalDecision ApprovalBridge::request(const tool::ApprovalRequest &requ
     return callback_ ? callback_(request, token) : tool::ApprovalDecision::Deny;
 }
 
-std::string formatApprovalRequest(const tool::ApprovalRequest &request, bool color) {
+std::string formatApprovalRequest(const tool::ApprovalRequest &request,
+                                  const TerminalCapabilities &capabilities) {
     if (request.identity == "os.exec" && request.arguments.is_object() &&
         request.arguments.contains("command") && request.arguments.at("command").is_string()) {
         TerminalTextStyle style;
         style.code = true;
-        TerminalDocument document{
-            {{{{"$ " + displayCommand(request.arguments.at("command")), style}}}}};
-        return "Allow os.exec tool call to run the following system command?\n" +
-               encodeTerminalDocument(document, {color, color}) + "\n[y/N]: ";
+        TerminalDocument document{{{{{"Allow ", {}},
+                                     {"os.exec", style},
+                                     {" tool call to run the following system command?", {}}}}}};
+        auto header =
+            encodeTerminalDocument(document, {capabilities.sgr_attributes, capabilities.color});
+        auto prefix = cli_detail::mutedForegroundPrefix(capabilities);
+        auto command = "$ " + displayCommand(request.arguments.at("command"));
+        return header + "\n" + prefix + command + (prefix.empty() ? "" : "\x1b[0m") + "\n[y/N]: ";
     }
     return "Allow tool " + escapedJson(request.identity) + " to run with these arguments?\n" +
            escapedJson(request.arguments) + "\n[y/N]: ";
@@ -99,12 +106,12 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
 
     std::string prompt;
     try {
-        prompt = formatApprovalRequest(request, color_);
+        prompt = formatApprovalRequest(request, capabilities_);
     } catch (...) {
         return tool::ApprovalDecision::Deny;
     }
     renderer_.stopSpinner();
-    out_ << prompt << std::flush;
+    out_ << '\n' << prompt << std::flush;
     if (!out_)
         return tool::ApprovalDecision::Deny;
 

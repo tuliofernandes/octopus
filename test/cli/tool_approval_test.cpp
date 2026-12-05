@@ -53,9 +53,14 @@ TEST_CASE("approval presents the complete shell command in a readable prompt") {
     CHECK(formatApprovalRequest({identity, permissions, arguments}) ==
           "Allow os.exec tool call to run the following system command?\n"
           "$ printf '%s' 'hello world'\n[y/N]: ");
-    CHECK(formatApprovalRequest({identity, permissions, arguments}, true) ==
-          "Allow os.exec tool call to run the following system command?\n"
-          "\x1b[36m$ printf '%s' 'hello world'\x1b[0m\n[y/N]: ");
+    TerminalCapabilities caps{true, true, true, true, true, true, 80};
+    caps.terminal_foreground = TerminalRgb{240, 200, 160};
+    caps.terminal_background = TerminalRgb{0, 0, 0};
+    caps.truecolor = true;
+    const auto styled = formatApprovalRequest({identity, permissions, arguments}, caps);
+    CHECK(styled.find("Allow \x1b[36mos.exec\x1b[0m tool call") != std::string::npos);
+    CHECK(styled.find("\x1b[38;2;120;100;80m") != std::string::npos);
+    CHECK(styled.find("m$ printf '%s' 'hello world'\x1b[0m") != std::string::npos);
 }
 
 TEST_CASE("approval presents other tools without describing them as shell commands") {
@@ -112,10 +117,9 @@ TEST_CASE("a cancelled request never invokes the approval callback") {
 
 TEST_CASE("approval displays a long command when terminal descriptors share flags",
           "[approval][pty]") {
-    bool color = false;
     bool no_color = false;
     bool dumb_terminal = false;
-    SECTION("color terminal") { color = true; }
+    SECTION("color terminal") {}
     SECTION("NO_COLOR") { no_color = true; }
     SECTION("dumb terminal") { dumb_terminal = true; }
 
@@ -149,7 +153,11 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
     const std::string identity = "os.exec";
     const std::vector<std::string> permissions{"process.exec"};
     const nlohmann::json arguments = {{"command", command}};
-    const auto expected = formatApprovalRequest({identity, permissions, arguments}, color);
+    const auto capabilities = makeTerminalCapabilities(
+        true, true, dumb_terminal ? "dumb" : "xterm",
+        no_color ? std::optional<std::string_view>{"1"} : std::nullopt, false, std::nullopt);
+    const auto expected = "user message\n\n" +
+                          formatApprovalRequest({identity, permissions, arguments}, capabilities);
     std::cout.flush();
     std::cerr.flush();
     terminal.child = fork();
@@ -160,13 +168,15 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
             _exit(2);
         close(terminal.slave);
         if (setenv("TERM", dumb_terminal ? "dumb" : "xterm", 1) != 0 ||
-            (no_color ? setenv("NO_COLOR", "1", 1) : unsetenv("NO_COLOR")) != 0)
+            (no_color ? setenv("NO_COLOR", "1", 1) : unsetenv("NO_COLOR")) != 0 ||
+            unsetenv("COLORTERM") != 0 || unsetenv("COLORFGBG") != 0)
             _exit(2);
         const int before = fcntl(STDIN_FILENO, F_GETFL);
         const auto capabilities = detectTerminalCapabilities(std::cin, std::cout);
         TranscriptRenderer renderer(std::cout, capabilities);
         TerminalApprovalRequester requester(std::cin, std::cout, renderer, true, false,
-                                            capabilities.color);
+                                            capabilities);
+        std::cout << "user message\n" << std::flush;
         const auto decision = requester.request({identity, permissions, arguments}, nullptr);
         const int after_in = fcntl(STDIN_FILENO, F_GETFL);
         const int after_out = fcntl(STDOUT_FILENO, F_GETFL);

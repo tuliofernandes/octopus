@@ -102,21 +102,25 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
         accepted = true;
 
         /**
-         * Record a result for every accepted call, even when cancellation
-         * prevents later calls from executing.
+         * Record a result for every accepted call, even when cancellation or
+         * denial prevents later calls from executing.
          */
         bool cancelled = false;
+        bool denied = false;
         for (const auto &call : response.tool_calls) {
-            auto result = cancelled
-                              ? tool::Result{call.id, tool::Status::Cancelled, std::nullopt,
-                                             tool::Error::common(tool::CommonError::Cancelled)}
-                              : executor_.execute(call, cancellation, observer);
-            cancelled = cancelled || result.status == tool::Status::Cancelled;
+            const bool skipped = cancelled || denied;
+            auto result = skipped ? tool::Result{call.id, tool::Status::Cancelled, std::nullopt,
+                                                 tool::Error::common(tool::CommonError::Cancelled)}
+                                  : executor_.execute(call, cancellation, observer);
+            if (!skipped) {
+                cancelled = result.status == tool::Status::Cancelled;
+                denied = result.status == tool::Status::Denied;
+            }
 
             /**
              * Feed both successful and unsuccessful outcomes back as tool
              * messages. Their call IDs link them to the assistant message above;
-             * the next loop iteration resends this history so the model can
+             * a later generation resends this history so the model can
              * continue with the results or request another round. For example,
              * after call-1 invokes misc.hello_world with {}, history contains:
              *   role: tool
@@ -142,6 +146,8 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
             return {TurnStatus::Cancelled,
                     llm::CompletionResult::success({{}, llm::FinishReason::Cancelled, 0})};
         }
+        if (denied)
+            return {TurnStatus::Denied, std::move(completion)};
     }
 }
 
