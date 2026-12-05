@@ -2,6 +2,7 @@
 
 #include "octopus/tool/tool.hpp"
 
+#include <algorithm>
 #include <regex>
 #include <set>
 
@@ -25,10 +26,11 @@ CapabilitySecurityPolicy::authorize(const Definition &definition, const Call &ca
     if (!validPermissions(definition.permissions))
         return {ApprovalDecision::Deny, "Invalid permission declaration"};
     for (const auto &permission : definition.permissions) {
-        if (permission != "process.exec")
+        if (permission != "process.exec" && permission != "network.search")
             return {ApprovalDecision::Deny, "Unknown permission: " + permission};
     }
-    if (definition.permissions.empty())
+    if (std::find(definition.permissions.begin(), definition.permissions.end(), "process.exec") ==
+        definition.permissions.end())
         return {ApprovalDecision::Allow, {}};
     const auto decision =
         requester_.request({call.identity, definition.permissions, call.arguments}, cancellation);

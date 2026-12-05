@@ -542,3 +542,28 @@ TEST_CASE("default authorization decisions never invoke a handler") {
     CHECK(Executor(registry, capability_policy).execute(call).status == Status::Denied);
     CHECK(executions == 0);
 }
+
+TEST_CASE("network search is automatic and other capabilities remain protected", "[web.search]") {
+    struct Requester : ApprovalRequester {
+        mutable int calls = 0;
+
+        ApprovalDecision request(const ApprovalRequest &,
+                                 const octopus::core::CancellationToken *) const override {
+            ++calls;
+            return ApprovalDecision::Deny;
+        }
+    } requester;
+
+    CapabilitySecurityPolicy policy(requester);
+    Definition definition{"web",   "search",           "search",
+                          kSchema, {"network.search"}, {{"type", "string"}}};
+    Call call{"a", "web.search", nlohmann::json::object()};
+    CHECK(policy.authorize(definition, call, nullptr).decision == ApprovalDecision::Allow);
+    CHECK(requester.calls == 0);
+    definition.permissions.push_back("network.unknown");
+    CHECK(policy.authorize(definition, call, nullptr).decision == ApprovalDecision::Deny);
+    CHECK(requester.calls == 0);
+    definition.permissions = {"network.search", "process.exec"};
+    CHECK(policy.authorize(definition, call, nullptr).decision == ApprovalDecision::Deny);
+    CHECK(requester.calls == 1);
+}

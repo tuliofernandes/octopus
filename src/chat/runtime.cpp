@@ -1,9 +1,72 @@
 #include "octopus/chat/runtime.hpp"
 
+#include <algorithm>
+#include <ctime>
 #include <exception>
+#include <iomanip>
+#include <map>
+#include <sstream>
 #include <string>
 
 namespace octopus::chat {
+
+namespace {
+
+std::string turnTime(const std::function<std::string()> &clock) {
+    try {
+        if (clock)
+            return clock();
+        const auto now = std::time(nullptr);
+        std::tm utc{};
+        if (now != static_cast<std::time_t>(-1) && gmtime_r(&now, &utc)) {
+            std::ostringstream time;
+            time << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
+            return time.str();
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+class SearchBudget {
+  public:
+    std::size_t remaining() const { return 2 - proposals_; }
+
+    std::optional<tool::Result> propose(const tool::Call &call) {
+        const auto failure = [&](const std::string &code, const std::string &message,
+                                 std::optional<std::string> details = std::nullopt) {
+            return tool::Result{call.id, tool::Status::Failure, std::nullopt,
+                                tool::Error{"web.search." + code, message, std::move(details)}};
+        };
+        if (remaining() == 0)
+            return failure("budget_exhausted", "Search attempt budget exhausted");
+        ++proposals_;
+        auto normalized = call.arguments;
+        if (normalized.is_object()) {
+            if (!normalized.contains("max_results"))
+                normalized["max_results"] = 5;
+            if (normalized.contains("country") && normalized["country"].is_string()) {
+                auto country = normalized["country"].get<std::string>();
+                for (auto &c : country)
+                    if (c >= 'a' && c <= 'z')
+                        c = static_cast<char>(c - 'a' + 'A');
+                normalized["country"] = country;
+            }
+        }
+        const auto key = normalized.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        const auto previous = previous_.find(key);
+        if (previous != previous_.end())
+            return failure("duplicate_query", "Reuse the previous search result", previous->second);
+        previous_.emplace(key, call.id);
+        return std::nullopt;
+    }
+
+  private:
+    std::size_t proposals_ = 0;
+    std::map<std::string, std::string> previous_;
+};
+
+} /* namespace */
 
 TurnResult Runtime::turn(const std::string &text, const core::CancellationToken *cancellation,
                          llm::CompletionSink *sink, tool::ActivityObserver *observer,
@@ -11,6 +74,9 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
     history_.messages.push_back({llm::Role::User, text});
     bool accepted = false;
     std::size_t rounds = 0;
+    SearchBudget search_budget;
+    const bool has_search = registry_.find("web.search") != nullptr;
+    const auto turn_time = turnTime(clock_);
 
     while (true) {
         /**
@@ -30,9 +96,30 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
          * The next iteration sends both the call and its result back to the model.
          */
         auto request = base_;
+        if (has_search) {
+            auto &messages = request.conversation.messages;
+            const auto position = std::find_if(messages.begin(), messages.end(), [](const auto &m) {
+                return m.role != llm::Role::System && m.role != llm::Role::Developer;
+            });
+            messages.insert(
+                position,
+                {llm::Role::Developer,
+                 "Trusted turn context: current UTC=" +
+                     (turn_time.empty() ? std::string("time unavailable") : turn_time) +
+                     "; web.search remaining=" + std::to_string(search_budget.remaining()) +
+                     ". Reuse relevant evidence, but old retrieval times do not confirm today's "
+                     "events."});
+        }
         request.conversation.messages.insert(request.conversation.messages.end(),
                                              history_.messages.begin(), history_.messages.end());
         request.conversation.tools = registry_.definitions();
+        if (has_search && search_budget.remaining() == 0) {
+            auto &tools = request.conversation.tools;
+            tools.erase(
+                std::remove_if(tools.begin(), tools.end(),
+                               [](const auto &tool) { return tool.identity() == "web.search"; }),
+                tools.end());
+        }
         request.cancellation = cancellation;
 
         const auto start = generation_trace ? std::chrono::steady_clock::now()
@@ -111,7 +198,14 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
             const bool skipped = cancelled || denied;
             auto result = skipped ? tool::Result{call.id, tool::Status::Cancelled, std::nullopt,
                                                  tool::Error::common(tool::CommonError::Cancelled)}
-                                  : executor_.execute(call, cancellation, observer);
+                                  : [&]() -> tool::Result {
+                if (call.identity != "web.search" ||
+                    (cancellation && cancellation->isCancellationRequested()))
+                    return executor_.execute(call, cancellation, observer);
+                if (auto contained = search_budget.propose(call))
+                    return *contained;
+                return executor_.execute(call, cancellation, observer);
+            }();
             if (!skipped) {
                 cancelled = result.status == tool::Status::Cancelled;
                 denied = result.status == tool::Status::Denied;

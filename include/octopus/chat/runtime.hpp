@@ -42,9 +42,10 @@ struct TurnResult {
 class Runtime final {
   public:
     Runtime(llm::Runtime &llm, const tool::Registry &registry, const tool::Executor &executor,
-            llm::CompletionRequest base, std::size_t round_limit = 8)
+            llm::CompletionRequest base, std::size_t round_limit = 8,
+            std::function<std::string()> clock = {})
         : llm_(llm), registry_(registry), executor_(executor), base_(std::move(base)),
-          round_limit_(round_limit) {}
+          round_limit_(round_limit), clock_(std::move(clock)) {}
 
     TurnResult turn(const std::string &text, const core::CancellationToken *cancellation,
                     llm::CompletionSink *sink = nullptr, tool::ActivityObserver *observer = nullptr,
@@ -58,6 +59,7 @@ class Runtime final {
     const tool::Executor &executor_;
     llm::CompletionRequest base_;
     std::size_t round_limit_;
+    std::function<std::string()> clock_;
     std::size_t next_id_ = 1;
     llm::Conversation history_;
 };

@@ -59,7 +59,11 @@ foreach(identity IN LISTS tool_identities)
                 COMMAND octopus_tool_tests "[tool-conformance][${identity}]")
         set_tests_properties(tool-conformance-${identity} PROPERTIES TIMEOUT 20)
 endforeach()
-target_link_libraries(octopus_tool_tests PRIVATE octopus_tool Catch2::Catch2WithMain)
+target_sources(octopus_tool_tests PRIVATE
+        ../src/tool/web/search/search.cpp ../src/tool/web/search/perplexity.cpp
+        ../src/tool/web/search/http.cpp)
+target_include_directories(octopus_tool_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(octopus_tool_tests PRIVATE octopus_tool Catch2::Catch2WithMain CURL::libcurl)
 target_compile_features(octopus_tool_tests PRIVATE cxx_std_17)
 target_compile_definitions(octopus_tool_tests PRIVATE TOOL_RESOURCE_ROOT="${CMAKE_BINARY_DIR}/share/octopus/tools" TOOL_MODULE_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}")
 catch_discover_tests(octopus_tool_tests PROPERTIES TIMEOUT 20)
@@ -99,3 +103,18 @@ target_compile_definitions(octopus_tool_tests PRIVATE CONFORMANCE_FIXTURE_ROOT="
 add_test(NAME tool-conformance-missing-cases
         COMMAND ${CMAKE_COMMAND} "-DTOOL_TEST_EXECUTABLE=$<TARGET_FILE:octopus_tool_tests>"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tool_conformance_gate_test.cmake)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_program(OPENSSL_EXECUTABLE NAMES openssl REQUIRED)
+add_test(NAME web-search-http-fixture
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/support/https_fixture.py
+                --openssl ${OPENSSL_EXECUTABLE} $<TARGET_FILE:octopus_tool_tests> "[web.search.http]")
+set_tests_properties(web-search-http-fixture PROPERTIES TIMEOUT 30)
+
+add_executable(octopus_web_search_probe EXCLUDE_FROM_ALL integration/web_search_probe.cpp)
+add_dependencies(octopus_web_search_probe ${OCTOPUS_TOOL_TARGETS})
+target_include_directories(octopus_web_search_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(octopus_web_search_probe PRIVATE octopus_chat octopus_cli_modes
+        octopus_model_alibaba_qwen35 octopus_inference_llama_cpp llama)
+target_compile_features(octopus_web_search_probe PRIVATE cxx_std_17)
+target_compile_options(octopus_web_search_probe PRIVATE -Wall -Wextra -Wpedantic -Werror)

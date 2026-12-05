@@ -246,3 +246,36 @@ TEST_CASE("Qwen decodes typed parameters using the advertised catalog and preser
     CHECK(args.at("program") == "[123]");
     CHECK(args.at("args") == nlohmann::json::array({"a b; $HOME", ""}));
 }
+
+TEST_CASE("Qwen decodes typed web search fields and ignores search prose", "[web.search][qwen35]") {
+    FakeTemplateEngine engine(octopus::llm::TemplateRenderResult::success("compiled"));
+    octopus::models::alibaba::qwen3_5::Qwen35Integration qwen(engine);
+    const auto definition = octopus::tool::loadManifest(TOOL_RESOURCE_ROOT, "web", "search");
+    const auto &parser = qwen.modelIntegration().parser();
+    const auto parsed = parser.parse({R"(<tool_call>
+<function=web.search>
+<parameter=query>
+science news
+</parameter>
+<parameter=max_results>
+3
+</parameter>
+<parameter=time_range>
+day
+</parameter>
+</function>
+</tool_call>)"},
+                                     {definition});
+    REQUIRE(parsed);
+    REQUIRE(parsed.value().tool_calls.size() == 1);
+    CHECK(parsed.value().tool_calls[0].arguments.at("max_results") == 3);
+    CHECK(parsed.value().tool_calls[0].arguments.at("query") == "science news");
+    const auto prose = parser.parse({"I will search the web for this."}, {definition});
+    REQUIRE(prose);
+    CHECK(prose.value().tool_calls.empty());
+    const auto fenced = parser.parse({"```xml\n<tool_call><function=web.search><parameter=query>"
+                                      "example</parameter></function>\n</tool_call>\n```"},
+                                     {definition});
+    REQUIRE(fenced);
+    CHECK(fenced.value().tool_calls.empty());
+}

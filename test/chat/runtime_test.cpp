@@ -1275,3 +1275,117 @@ TEST_CASE("invalid UTF-8 from a tool cannot break correlated result serializatio
     CHECK(payload.at("output") == "a\xef\xbf\xbd");
     CHECK(chat.history().messages[1].tool_calls[0].id == chat.history().messages[2].tool_call_id);
 }
+
+TEST_CASE("web search turn snapshots time and contains duplicate and batch proposals",
+          "[web.search]") {
+    struct SearchParser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"", "web.search", {{"query", "q"}}},
+                      {"", "web.search", {{"query", "q"}, {"max_results", 5}}},
+                      {"", "web.search", {{"query", "another"}}}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    Compiler compiler;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int executed = 0;
+    REQUIRE(registry.add(
+        {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
+        [&](const auto &, const auto *) {
+            ++executed;
+            return octopus::tool::Outcome::success(nlohmann::json{
+                {"url", "https://example.org/fixture"}, {"retrieved_at", "2026-12-05T00:00:00Z"}});
+        }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    std::string time = "2026-12-05T00:00:00Z";
+    octopus::chat::Runtime chat(llm, registry, executor, {}, 8, [&] { return time; });
+    REQUIRE(chat.turn("who leads X?", nullptr));
+    REQUIRE(compiler.requests.size() == 2);
+    const auto &first = compiler.requests[0].messages;
+    REQUIRE(first.front().role == octopus::llm::Role::Developer);
+    CHECK(first.front().content.find(time) != std::string::npos);
+    CHECK(first.front().content.find("remaining=2") != std::string::npos);
+    const auto &continued = compiler.requests[1];
+    CHECK(continued.messages.front().content.find("remaining=0") != std::string::npos);
+    CHECK(continued.tools.empty());
+    REQUIRE(continued.messages.size() == 6);
+    const auto success = nlohmann::json::parse(continued.messages[3].content);
+    CHECK(success.at("output").at("url") == "https://example.org/fixture");
+    CHECK(continued.messages[2].tool_calls[0].id == continued.messages[3].tool_call_id);
+    CHECK(nlohmann::json::parse(continued.messages[4].content)["error"]["code"] ==
+          "web.search.duplicate_query");
+    CHECK(nlohmann::json::parse(continued.messages[4].content)["error"]["details"] ==
+          continued.messages[3].tool_call_id);
+    CHECK(nlohmann::json::parse(continued.messages[5].content)["error"]["code"] ==
+          "web.search.budget_exhausted");
+    CHECK(executed == 1);
+    time = "2026-12-06T00:00:00Z";
+    backend.calls = 0;
+    REQUIRE(chat.turn("and today?", nullptr));
+    CHECK(executed == 2);
+    CHECK(compiler.requests[2].messages.front().content.find(time) != std::string::npos);
+    CHECK(compiler.requests[2].messages.front().content.find("remaining=2") != std::string::npos);
+    CHECK(compiler.requests[2].messages[3].content.find("2026-12-05") != std::string::npos);
+}
+
+TEST_CASE("search bounds count failed proposals and preserve accepted work on cancellation",
+          "[web.search]") {
+    struct SearchParser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"", "web.search", {{"bad", 1}}},
+                      {"", "web.search", {{"query", "second"}}},
+                      {"", "web.search", {{"query", "third"}}}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    Compiler compiler;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int executed = 0;
+    bool cancel = false;
+    REQUIRE(registry.add({"web",
+                          "search",
+                          "search",
+                          {{"type", "object"}, {"required", {"query"}}},
+                          {},
+                          {{"type", "object"}}},
+                         [&](const auto &, const auto *) {
+                             ++executed;
+                             return cancel ? octopus::tool::Outcome::cancelled()
+                                           : octopus::tool::Outcome::failure(
+                                                 octopus::tool::DomainError::make("not_configured",
+                                                                                  "Unavailable"));
+                         }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {}, 8,
+                                []() -> std::string { throw std::runtime_error("no clock"); });
+    REQUIRE(chat.turn("question", nullptr));
+    CHECK(executed == 1);
+    CHECK(compiler.requests[0].messages[0].content.find("time unavailable") != std::string::npos);
+    CHECK(nlohmann::json::parse(chat.history().messages[2].content)["status"] ==
+          "invalid_arguments");
+    CHECK(nlohmann::json::parse(chat.history().messages[3].content)["error"]["code"] ==
+          "web.search.not_configured");
+    CHECK(nlohmann::json::parse(chat.history().messages[4].content)["error"]["code"] ==
+          "web.search.budget_exhausted");
+    backend.calls = 0;
+    cancel = true;
+    CHECK(chat.turn("again", nullptr).status == octopus::chat::TurnStatus::Cancelled);
+    CHECK(executed == 2);
+    CHECK(nlohmann::json::parse(chat.history().messages.back().content)["status"] == "cancelled");
+}

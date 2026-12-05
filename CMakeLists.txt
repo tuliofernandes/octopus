@@ -11,6 +11,15 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_program(CLANG_FORMAT_EXE NAMES clang-format)
 
 set(OCTOPUS_FORMAT_SOURCES
+        src/tool/web/search/engine.hpp
+        src/tool/web/search/search.hpp
+        src/tool/web/search/search.cpp
+        src/tool/web/search/http.hpp
+        src/tool/web/search/http.cpp
+        src/tool/web/search/perplexity.hpp
+        src/tool/web/search/perplexity.cpp
+        src/tool/web/search/main.cpp
+        tests/tools/web/search/search_test.cpp
         include/octopus/tool/security.hpp
         src/tool/security.cpp
         include/octopus/cli/tool_approval.hpp
@@ -83,6 +92,7 @@ set(OCTOPUS_FORMAT_SOURCES
         test/integration/model_completion_probe.cpp
         test/integration/model_template_probe.cpp
         test/integration/tool_call_probe.cpp
+        test/integration/web_search_probe.cpp
         test/llm/runtime_test.cpp
         test/models/contracts/model_integration_contract.hpp
         test/models/alibaba/qwen3_5/integration_test.cpp
@@ -108,6 +118,7 @@ find_package(md4c REQUIRED CONFIG)
 find_package(nlohmann_json REQUIRED CONFIG)
 find_package(nlohmann_json_schema_validator REQUIRED CONFIG)
 find_package(Threads REQUIRED)
+find_package(CURL REQUIRED CONFIG)
 include(FetchContent)
 FetchContent_Declare(
         llama
@@ -141,6 +152,11 @@ target_compile_options(octopus_tool PRIVATE -Wall -Wextra -Wpedantic -Werror)
 octopus_add_tool(octopus_tool_os_exec CATEGORY os NAME exec
         SOURCES src/tool/os/exec/main.cpp src/tool/os/exec/process_posix.cpp
         CONFORMANCE tests/tools/os/exec/exec_test.cpp)
+octopus_add_tool(octopus_tool_web_search CATEGORY web NAME search
+        SOURCES src/tool/web/search/main.cpp src/tool/web/search/search.cpp
+                src/tool/web/search/perplexity.cpp src/tool/web/search/http.cpp
+        CONFORMANCE tests/tools/web/search/search_test.cpp)
+target_link_libraries(octopus_tool_web_search PRIVATE CURL::libcurl)
 get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 
 add_library(octopus_llm STATIC

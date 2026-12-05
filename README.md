@@ -217,6 +217,72 @@ The optional `local-amd-vulkan-debug` development preset is available in
 `CMakePresets.json`. It is a build-time configuration, not a user-facing
 runtime backend selector.
 
+## Web search
+
+Interactive chat includes `web.search`, backed by Perplexity Search (ranked
+passages, not remote LLM inference). Set `PERPLEXITY_API_KEY` in the environment
+before starting `octo`; never put it in a chat message or command arguments.
+Without a key, search returns `web.search.not_configured` and chat stays usable.
+The installed trusted tool declares `network.search`: searches run automatically,
+without a confirmation prompt, including without a TTY. `os.exec` still requires
+its existing per-call approval. Queries and filters leave this machine and can
+incur Perplexity charges. Debug mode records queries and results; the API key
+is excluded from tool arguments, activity, results and diagnostics. Native
+modules are trusted and the shell inherits the environment; this is not secret
+isolation.
+
+The model is instructed to search for recent/changeable or unsupported specific
+facts, answer stable knowledge and text transformations directly, prefer local
+tools for machine state, and respect requests not to search. This is evaluated
+model behavior, not a mechanical offline guarantee. Qwen can still omit citations
+or misinterpret evidence; check sources for consequential claims. `ask` has no
+tools. No fetch, persistent cache, engine selector or remote inference was added.
+
+Arguments: required UTF-8 `query` (1–600 characters, at most 2400 bytes, no
+controls or whitespace-only text); optional `max_results` (1–10, default 5),
+ISO 639-1 `language`, ISO 3166-1 alpha-2 `country` (normalized uppercase), and
+`time_range` (`hour`, `day`, `week`, `month`, `year`). Filters are omitted when
+absent. Results expose title, URL, snippets, nullable publication/update dates,
+UTC retrieval time, publication recency basis and a truncation flag. Empty
+results are successful evidence of no returned matches, not proof a fact is
+false. Publication time does not establish event time.
+
+Each turn receives the host UTC time and permits two search proposals (including
+invalid, failed or duplicate proposals), within the existing eight-round limit.
+Exact normalized duplicates return `web.search.duplicate_query` with the prior
+call ID; excess calls return `web.search.budget_exhausted` without invoking the
+handler. Search leaves the next catalog when exhausted; limits reset next turn.
+Prior results retain their original timestamps. Output is bounded to 16 KiB,
+HTTP decompressed bodies to 256 KiB, connect timeout to 5 s and request time to
+20 s. HTTPS certificate/hostname verification is enabled; redirects and automatic
+retries are disabled. libcurl 8.23.0 is a private module dependency through Conan,
+with TLS and asynchronous DNS required. Linux was verified; other systems and
+DNS cancellation timing remain unverified.
+
+Offline checks and safe opt-in evaluation:
+
+```sh
+cmake --build build --target octopus_tests octopus_tool_tests
+./build/test/octopus_tool_tests '[web.search]'
+ctest --test-dir build -R 'web-search-http-fixture|tool-conformance|tool-module-registration' --output-on-failure
+cmake --build build --target octopus_web_search_probe
+./build/test/octopus_web_search_probe models/Qwen3.5-4B-Q4_K_M.gguf build/share/octopus/tools baseline
+./build/test/octopus_web_search_probe models/Qwen3.5-4B-Q4_K_M.gguf build/share/octopus/tools proposed
+```
+
+The probe uses the complete builtin catalog with fake handlers only: no shell
+or paid network executes. It emits JSON lines containing calls, correlated
+results, inclusion in continuation, answers, full rendered prompts, prompt-token
+counts, generated tokens and elapsed time. It covers twelve short scenarios,
+including a two-turn date change, opt-out, missing key, injection and a batch.
+Inspect the evidence and factual support; exit zero alone does not establish
+acceptance. Optional final argument selects a case; `OCTOPUS_WEB_PROBE_SOURCES=3`
+or `5` varies source count for a controlled payload comparison. `baseline`
+removes web guidance while preserving the new catalog, clock and mechanical
+containment; it is not a replay of the old product. Live provider validation is
+separate and was not run in this delivery. The optional case `conflicting-sources`
+adds a focused check using two contradictory synthetic sources.
+
 ## Tools
 
 The independent `octopus_tool` library discovers version-2 JSON manifests under
