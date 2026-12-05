@@ -45,14 +45,14 @@ class ApprovalBridge final : public tool::ApprovalRequester {
 /**
  * All dynamic fields are escaped and the complete arguments remain visible.
  */
-std::string formatApprovalRequest(const tool::ApprovalRequest &request);
+std::string formatApprovalRequest(const tool::ApprovalRequest &request, bool color = false);
 
 class TerminalApprovalRequester final : public tool::ApprovalRequester {
   public:
     TerminalApprovalRequester(std::istream &in, std::ostream &out, TranscriptRenderer &renderer,
-                              bool interactive, bool show_spinner = false)
+                              bool interactive, bool show_spinner = false, bool color = false)
         : in_(in), out_(out), renderer_(renderer), interactive_(interactive),
-          show_spinner_(show_spinner) {}
+          show_spinner_(show_spinner), color_(color) {}
 
     tool::ApprovalDecision request(const tool::ApprovalRequest &request,
                                    const core::CancellationToken *token) const override;
@@ -63,6 +63,7 @@ class TerminalApprovalRequester final : public tool::ApprovalRequester {
     TranscriptRenderer &renderer_;
     bool interactive_;
     bool show_spinner_;
+    bool color_;
 };
 
 } /* namespace octopus */

@@ -22,6 +22,24 @@ std::string escapedJson(const nlohmann::json &value) {
     return escaped;
 }
 
+std::string displayCommand(const std::string &command) {
+    const std::string encoded = nlohmann::json(command).dump(-1, ' ', true);
+    std::string display;
+    for (std::size_t i = 1; i + 1 < encoded.size(); ++i) {
+        if (encoded[i] == '\\' && i + 2 < encoded.size()) {
+            const char next = encoded[++i];
+            if (next != '"')
+                display += '\\';
+            display += next;
+        } else if (encoded[i] == '\x7f') {
+            display += "\\u007f";
+        } else {
+            display += encoded[i];
+        }
+    }
+    return display;
+}
+
 class ScopedNonblockingInput {
   public:
     ScopedNonblockingInput() : flags_(fcntl(STDIN_FILENO, F_GETFL)) {
@@ -56,10 +74,18 @@ tool::ApprovalDecision ApprovalBridge::request(const tool::ApprovalRequest &requ
     return callback_ ? callback_(request, token) : tool::ApprovalDecision::Deny;
 }
 
-std::string formatApprovalRequest(const tool::ApprovalRequest &request) {
-    return "Allow tool " + escapedJson(request.identity) + " with permissions " +
-           escapedJson(request.permissions) + "?\nArguments: " + escapedJson(request.arguments) +
-           "\n[y/N] ";
+std::string formatApprovalRequest(const tool::ApprovalRequest &request, bool color) {
+    if (request.identity == "os.exec" && request.arguments.is_object() &&
+        request.arguments.contains("command") && request.arguments.at("command").is_string()) {
+        TerminalTextStyle style;
+        style.code = true;
+        TerminalDocument document{
+            {{{{"$ " + displayCommand(request.arguments.at("command")), style}}}}};
+        return "Allow os.exec tool call to run the following system command?\n" +
+               encodeTerminalDocument(document, {color, color}) + "\n[y/N]: ";
+    }
+    return "Allow tool " + escapedJson(request.identity) + " to run with these arguments?\n" +
+           escapedJson(request.arguments) + "\n[y/N]: ";
 }
 
 tool::ApprovalDecision
@@ -73,7 +99,7 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
 
     std::string prompt;
     try {
-        prompt = formatApprovalRequest(request);
+        prompt = formatApprovalRequest(request, color_);
     } catch (...) {
         return tool::ApprovalDecision::Deny;
     }

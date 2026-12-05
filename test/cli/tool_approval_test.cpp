@@ -46,10 +46,31 @@ TEST_CASE("approval bridge denies when detached and forwards only while attached
     CHECK(bridge.request(request, nullptr) == tool::ApprovalDecision::Deny);
 }
 
+TEST_CASE("approval presents the complete shell command in a readable prompt") {
+    const std::string identity = "os.exec";
+    const std::vector<std::string> permissions{"process.exec"};
+    const nlohmann::json arguments = {{"command", "printf '%s' 'hello world'"}};
+    CHECK(formatApprovalRequest({identity, permissions, arguments}) ==
+          "Allow os.exec tool call to run the following system command?\n"
+          "$ printf '%s' 'hello world'\n[y/N]: ");
+    CHECK(formatApprovalRequest({identity, permissions, arguments}, true) ==
+          "Allow os.exec tool call to run the following system command?\n"
+          "\x1b[36m$ printf '%s' 'hello world'\x1b[0m\n[y/N]: ");
+}
+
+TEST_CASE("approval presents other tools without describing them as shell commands") {
+    const std::string identity = "example.read";
+    const std::vector<std::string> permissions{"example.read"};
+    const nlohmann::json arguments = {{"path", "a\nb"}};
+    CHECK(formatApprovalRequest({identity, permissions, arguments}) ==
+          "Allow tool \"example.read\" to run with these arguments?\n"
+          "{\"path\":\"a\\nb\"}\n[y/N]: ");
+}
+
 TEST_CASE("approval displays complete escaped arguments") {
     const std::string identity = "os.exec";
     const std::vector<std::string> permissions{"process.exec"};
-    const std::string command = std::string(5000, 'x') + "\x1b[31m\nend\x7f";
+    const std::string command = std::string(5000, 'x') + "\\n\x1b[31m\nend\x7f\xc2\x9b\xe2\x80\xae";
     const nlohmann::json arguments = {{"command", command}};
     auto rendered = formatApprovalRequest({identity, permissions, arguments});
     CHECK(rendered.find(std::string(5000, 'x')) != std::string::npos);
@@ -58,6 +79,9 @@ TEST_CASE("approval displays complete escaped arguments") {
     CHECK(rendered.find('\x1b') == std::string::npos);
     CHECK(rendered.find("\\u007f") != std::string::npos);
     CHECK(rendered.find('\x7f') == std::string::npos);
+    CHECK(rendered.find("\\\\n") != std::string::npos);
+    CHECK(rendered.find("\\u009b") != std::string::npos);
+    CHECK(rendered.find("\\u202e") != std::string::npos);
 }
 
 TEST_CASE("approval refuses invalid UTF-8 rather than changing visible arguments") {
@@ -88,6 +112,13 @@ TEST_CASE("a cancelled request never invokes the approval callback") {
 
 TEST_CASE("approval displays a long command when terminal descriptors share flags",
           "[approval][pty]") {
+    bool color = false;
+    bool no_color = false;
+    bool dumb_terminal = false;
+    SECTION("color terminal") { color = true; }
+    SECTION("NO_COLOR") { no_color = true; }
+    SECTION("dumb terminal") { dumb_terminal = true; }
+
     struct Terminal {
         int master = -1;
         int slave = -1;
@@ -118,7 +149,7 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
     const std::string identity = "os.exec";
     const std::vector<std::string> permissions{"process.exec"};
     const nlohmann::json arguments = {{"command", command}};
-    const auto expected = formatApprovalRequest({identity, permissions, arguments});
+    const auto expected = formatApprovalRequest({identity, permissions, arguments}, color);
     std::cout.flush();
     std::cerr.flush();
     terminal.child = fork();
@@ -128,9 +159,14 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
         if (dup2(terminal.slave, STDIN_FILENO) < 0 || dup2(terminal.slave, STDOUT_FILENO) < 0)
             _exit(2);
         close(terminal.slave);
+        if (setenv("TERM", dumb_terminal ? "dumb" : "xterm", 1) != 0 ||
+            (no_color ? setenv("NO_COLOR", "1", 1) : unsetenv("NO_COLOR")) != 0)
+            _exit(2);
         const int before = fcntl(STDIN_FILENO, F_GETFL);
-        TranscriptRenderer renderer(std::cout, {});
-        TerminalApprovalRequester requester(std::cin, std::cout, renderer, true);
+        const auto capabilities = detectTerminalCapabilities(std::cin, std::cout);
+        TranscriptRenderer renderer(std::cout, capabilities);
+        TerminalApprovalRequester requester(std::cin, std::cout, renderer, true, false,
+                                            capabilities.color);
         const auto decision = requester.request({identity, permissions, arguments}, nullptr);
         const int after_in = fcntl(STDIN_FILENO, F_GETFL);
         const int after_out = fcntl(STDOUT_FILENO, F_GETFL);
@@ -147,7 +183,7 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     std::string received;
-    while (received.find("[y/N] ") == std::string::npos &&
+    while (received.find("[y/N]: ") == std::string::npos &&
            std::chrono::steady_clock::now() < deadline) {
         pollfd descriptor{terminal.master, POLLIN, 0};
         const int ready = poll(&descriptor, 1, 100);

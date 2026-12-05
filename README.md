@@ -336,8 +336,10 @@ instructions do not guarantee correct commands or factual answers.
 The CLI authorizes every validated call through `CapabilitySecurityPolicy`.
 `misc.hello_world` declares no capabilities and runs without prompting;
 `os.exec` declares `process.exec` and requires approval for each complete shell
-command. The prompt shows the tool, permissions and JSON-escaped arguments;
-only `y`, `Y`, `yes` or `YES` approves, while Enter and other responses deny.
+command. Its prompt shows the complete command on its own line, in cyan when
+terminal color is enabled; terminal control characters are escaped. Other
+approved tools use a generic prompt with escaped arguments. Only `y`, `Y`,
+`yes` or `YES` approves, while Enter and other responses deny.
 Ctrl+C cancels the turn. If stdin or stdout is not an interactive terminal,
 sensitive calls are denied without consuming chat input. Approval is not saved.
 Unknown permissions are denied. Permission declarations have a dotted lowercase

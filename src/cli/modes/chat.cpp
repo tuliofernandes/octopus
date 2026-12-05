@@ -194,6 +194,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
     ChatRunResult result;
     llm::Conversation conversation;
     const bool interactive_session = presentation.capabilities.interactive_session;
+    const bool color = presentation.capabilities.color;
     InputEditor input_editor(in, out,
                              interactive_session
                                  ? InputEditorPrompts{kUserPrompt, kContinuationPrompt}
@@ -202,7 +203,8 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
                                 std::move(presentation.width_query));
     ApprovalBridge fallback_bridge;
     ApprovalBridge &bridge = approval_bridge ? *approval_bridge : fallback_bridge;
-    TerminalApprovalRequester requester(in, out, renderer, interactive_session, !debug_tools);
+    TerminalApprovalRequester requester(in, out, renderer, interactive_session, !debug_tools,
+                                        color);
     auto approval_guard = bridge.attach([&](const auto &approval, const auto *token) {
         return requester.request(approval, token);
     });
