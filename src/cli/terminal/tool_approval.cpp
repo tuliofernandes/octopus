@@ -2,6 +2,7 @@
 
 #include "cli/terminal/text.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <iostream>
@@ -40,6 +41,46 @@ std::string displayCommand(const std::string &command) {
         }
     }
     return display;
+}
+
+std::string approvalLine(const std::vector<TerminalRun> &runs,
+                         const TerminalCapabilities &capabilities) {
+    const auto background = cli_detail::responseBackgroundPrefix(capabilities);
+    const auto muted = cli_detail::mutedForegroundPrefix(capabilities);
+    const auto prefix = background + muted;
+    const auto width = capabilities.columns && *capabilities.columns >= 4
+                           ? *capabilities.columns - 1
+                           : std::string::npos;
+    std::string result = prefix;
+    std::size_t column = 0;
+    const auto finishLine = [&] {
+        if (!background.empty())
+            result += "\x1b[K";
+        if (capabilities.sgr_attributes)
+            result += "\x1b[0m";
+    };
+    for (const auto &run : runs) {
+        std::size_t offset = 0;
+        while (offset < run.text.size()) {
+            if (column == width) {
+                finishLine();
+                result += "\n" + prefix;
+                column = 0;
+            }
+            const auto count = std::min(run.text.size() - offset, width - column);
+            const auto text = run.text.substr(offset, count);
+            if (run.style.code && capabilities.color && capabilities.sgr_attributes) {
+                TerminalDocument document{{{{{text, run.style}}}}};
+                result += encodeTerminalDocument(document, {true, true}) + prefix;
+            } else {
+                result += text;
+            }
+            offset += count;
+            column += count;
+        }
+    }
+    finishLine();
+    return result;
 }
 
 class ScopedNonblockingInput {
@@ -82,17 +123,20 @@ std::string formatApprovalRequest(const tool::ApprovalRequest &request,
         request.arguments.contains("command") && request.arguments.at("command").is_string()) {
         TerminalTextStyle style;
         style.code = true;
-        TerminalDocument document{{{{{"Allow ", {}},
-                                     {"os.exec", style},
-                                     {" tool call to run the following system command?", {}}}}}};
-        auto header =
-            encodeTerminalDocument(document, {capabilities.sgr_attributes, capabilities.color});
-        auto prefix = cli_detail::mutedForegroundPrefix(capabilities);
-        auto command = "$ " + displayCommand(request.arguments.at("command"));
-        return header + "\n" + prefix + command + (prefix.empty() ? "" : "\x1b[0m") + "\n[y/N]: ";
+        const auto header = approvalLine({{"Allow ", {}},
+                                          {"os.exec", style},
+                                          {" tool call to run the following system command?", {}}},
+                                         capabilities);
+        const auto command = approvalLine(
+            {{"$ " + displayCommand(request.arguments.at("command")), {}}}, capabilities);
+        return header + "\n" + command + "\n" + approvalLine({{"[y/N]: ", {}}}, capabilities);
     }
-    return "Allow tool " + escapedJson(request.identity) + " to run with these arguments?\n" +
-           escapedJson(request.arguments) + "\n[y/N]: ";
+    return approvalLine(
+               {{"Allow tool " + escapedJson(request.identity) + " to run with these arguments?",
+                 {}}},
+               capabilities) +
+           "\n" + approvalLine({{escapedJson(request.arguments), {}}}, capabilities) + "\n" +
+           approvalLine({{"[y/N]: ", {}}}, capabilities);
 }
 
 tool::ApprovalDecision
@@ -160,7 +204,7 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
                 too_long = true;
         }
     }
-    if (input_unavailable || decision == tool::ApprovalDecision::Cancel)
+    if (input_unavailable || decision != tool::ApprovalDecision::Allow)
         out_ << '\n' << std::flush;
     if (show_spinner_ && decision != tool::ApprovalDecision::Cancel)
         renderer_.startSpinner();

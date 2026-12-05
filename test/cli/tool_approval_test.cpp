@@ -56,11 +56,15 @@ TEST_CASE("approval presents the complete shell command in a readable prompt") {
     TerminalCapabilities caps{true, true, true, true, true, true, 80};
     caps.terminal_foreground = TerminalRgb{240, 200, 160};
     caps.terminal_background = TerminalRgb{0, 0, 0};
+    caps.response_background = TerminalRgb{40, 40, 40};
     caps.truecolor = true;
     const auto styled = formatApprovalRequest({identity, permissions, arguments}, caps);
-    CHECK(styled.find("Allow \x1b[36mos.exec\x1b[0m tool call") != std::string::npos);
-    CHECK(styled.find("\x1b[38;2;120;100;80m") != std::string::npos);
-    CHECK(styled.find("m$ printf '%s' 'hello world'\x1b[0m") != std::string::npos);
+    CHECK(styled == "\x1b[48;2;40;40;40m\x1b[38;2;140;120;100mAllow "
+                    "\x1b[36mos.exec\x1b[0m\x1b[48;2;40;40;40m\x1b[38;2;140;120;100m"
+                    " tool call to run the following system command?\x1b[K\x1b[0m\n"
+                    "\x1b[48;2;40;40;40m\x1b[38;2;140;120;100m"
+                    "$ printf '%s' 'hello world'\x1b[K\x1b[0m\n"
+                    "\x1b[48;2;40;40;40m\x1b[38;2;140;120;100m[y/N]: \x1b[K\x1b[0m");
 }
 
 TEST_CASE("approval presents other tools without describing them as shell commands") {
@@ -70,6 +74,26 @@ TEST_CASE("approval presents other tools without describing them as shell comman
     CHECK(formatApprovalRequest({identity, permissions, arguments}) ==
           "Allow tool \"example.read\" to run with these arguments?\n"
           "{\"path\":\"a\\nb\"}\n[y/N]: ");
+    TerminalCapabilities caps{true, true, true, true, true, true, std::nullopt};
+    caps.terminal_foreground = TerminalRgb{240, 200, 160};
+    caps.response_background = TerminalRgb{40, 40, 40};
+    caps.truecolor = true;
+    const auto styled = formatApprovalRequest({identity, permissions, arguments}, caps);
+    CHECK(styled.find("\x1b[48;2;40;40;40m\x1b[38;2;140;120;100mAllow tool") == 0);
+    CHECK(styled.find("\x1b[48;2;40;40;40m\x1b[38;2;140;120;100m{\"path\"") != std::string::npos);
+    CHECK(styled.find("\x1b[48;2;40;40;40m\x1b[38;2;140;120;100m[y/N]: ") != std::string::npos);
+}
+
+TEST_CASE("approval wraps long commands without losing background or content") {
+    const std::string identity = "os.exec";
+    const std::vector<std::string> permissions{"process.exec"};
+    const nlohmann::json arguments = {{"command", "abcdefghijk"}};
+    TerminalCapabilities caps{true, true, true, true, true, true, 8};
+    caps.response_background = TerminalRgb{40, 40, 40};
+    caps.truecolor = true;
+    const auto rendered = formatApprovalRequest({identity, permissions, arguments}, caps);
+    CHECK(rendered.find("$ abcde\x1b[K\x1b[0m\n\x1b[48;2;40;40;40m") != std::string::npos);
+    CHECK(rendered.find("fghijk\x1b[K\x1b[0m") != std::string::npos);
 }
 
 TEST_CASE("approval displays complete escaped arguments") {
@@ -119,9 +143,11 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
           "[approval][pty]") {
     bool no_color = false;
     bool dumb_terminal = false;
+    bool deny = false;
     SECTION("color terminal") {}
     SECTION("NO_COLOR") { no_color = true; }
     SECTION("dumb terminal") { dumb_terminal = true; }
+    SECTION("denied request leaves a blank line before next prompt") { deny = true; }
 
     struct Terminal {
         int master = -1;
@@ -178,10 +204,12 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
                                             capabilities);
         std::cout << "user message\n" << std::flush;
         const auto decision = requester.request({identity, permissions, arguments}, nullptr);
+        if (deny)
+            std::cout << "> " << std::flush;
         const int after_in = fcntl(STDIN_FILENO, F_GETFL);
         const int after_out = fcntl(STDOUT_FILENO, F_GETFL);
-        _exit(decision == tool::ApprovalDecision::Allow && before >= 0 && before == after_in &&
-                      before == after_out && std::cout.good()
+        _exit(decision == (deny ? tool::ApprovalDecision::Deny : tool::ApprovalDecision::Allow) &&
+                      before >= 0 && before == after_in && before == after_out && std::cout.good()
                   ? 0
                   : 3);
     }
@@ -193,7 +221,8 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     std::string received;
-    while (received.find("[y/N]: ") == std::string::npos &&
+    const auto prompt_end = expected.substr(expected.find("[y/N]: "));
+    while (received.find(prompt_end) == std::string::npos &&
            std::chrono::steady_clock::now() < deadline) {
         pollfd descriptor{terminal.master, POLLIN, 0};
         const int ready = poll(&descriptor, 1, 100);
@@ -217,7 +246,23 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
             normalized += ch;
     REQUIRE(normalized.size() == expected.size());
     REQUIRE(normalized.compare(expected) == 0);
-    REQUIRE(write(terminal.master, "y\n", 2) == 2);
+    REQUIRE(write(terminal.master, deny ? "n\n" : "y\n", 2) == 2);
+    if (deny) {
+        std::string after;
+        while (after.find("> ") == std::string::npos &&
+               std::chrono::steady_clock::now() < deadline) {
+            pollfd descriptor{terminal.master, POLLIN, 0};
+            const int ready = poll(&descriptor, 1, 100);
+            if (ready <= 0)
+                continue;
+            char buffer[256];
+            const auto size = read(terminal.master, buffer, sizeof(buffer));
+            if (size <= 0)
+                break;
+            after.append(buffer, static_cast<std::size_t>(size));
+        }
+        CHECK(after.find("n\r\n\r\n> ") != std::string::npos);
+    }
     int status = 0;
     pid_t waited = 0;
     while (std::chrono::steady_clock::now() < deadline &&

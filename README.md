@@ -338,12 +338,13 @@ The CLI authorizes every validated call through `CapabilitySecurityPolicy`.
 `os.exec` declares `process.exec` and requires approval for each complete shell
 command. Its prompt is separated from the user message by a blank line, styles
 `os.exec` as inline code, and shows the complete command on its own line in a
-muted foreground derived from terminal capabilities. Terminal control
+muted foreground derived from terminal capabilities. The prompt also uses the
+agent response background and label color treatment. Terminal control
 characters are escaped; other approved tools use a generic prompt with escaped
 arguments. Only `y`, `Y`, `yes` or `YES` approves, while Enter and other
 responses deny. A denial stops the current turn without another inference;
 remaining calls are marked cancelled and the CLI returns to user input without
-an assistant reply.
+an assistant reply, leaving a blank line before the next `>`.
 Ctrl+C cancels the turn. If stdin or stdout is not an interactive terminal,
 sensitive calls are denied without consuming chat input. Approval is not saved.
 Unknown permissions are denied. Permission declarations have a dotted lowercase
