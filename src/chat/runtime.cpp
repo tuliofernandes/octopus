@@ -43,6 +43,8 @@ class SearchBudget {
         ++proposals_;
         auto normalized = call.arguments;
         if (normalized.is_object()) {
+            if (!normalized.contains("category"))
+                normalized["category"] = "general";
             if (!normalized.contains("max_results"))
                 normalized["max_results"] = 5;
             if (normalized.contains("country") && normalized["country"].is_string()) {

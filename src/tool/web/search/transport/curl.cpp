@@ -1,4 +1,4 @@
-#include "http.hpp"
+#include "curl.hpp"
 
 #include <chrono>
 #include <curl/curl.h>
@@ -6,6 +6,7 @@
 #include <memory>
 
 namespace octopus::tool::web_search {
+
 namespace {
 
 struct CurlGlobal {
@@ -44,8 +45,8 @@ std::size_t writeBody(char *data, std::size_t size, std::size_t count, void *opa
 
 } /* namespace */
 
-HttpResponse CurlHttpTransport::post(const HttpRequest &request,
-                                     const core::CancellationToken *cancel) {
+HttpResponse CurlHttpTransport::get(const HttpRequest &request,
+                                    const core::CancellationToken *cancel) {
     if (cancel && cancel->isCancellationRequested())
         return {0, {}, {}, true};
     static const CurlGlobal global;
@@ -58,32 +59,51 @@ HttpResponse CurlHttpTransport::post(const HttpRequest &request,
     using Easy = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
     using Multi = std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)>;
     using Headers = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
+    /**
+     * Callback and header storage must survive easy cleanup on every return path.
+     */
+    Headers headers(nullptr, curl_slist_free_all);
+    std::string url = request.url;
+    Buffer buffer{{}, options_.max_body_bytes, false};
     Easy easy(curl_easy_init(), curl_easy_cleanup);
     Multi multi(curl_multi_init(), curl_multi_cleanup);
     if (!easy || !multi)
         return {0, {}, "network_error", false};
-    Headers headers(nullptr, curl_slist_free_all);
-    for (const auto &header : {std::string("Content-Type: application/json"),
-                               "Authorization: Bearer " + request.bearer}) {
+    for (const auto &[name, value] : request.headers) {
+        const auto header = name + ": " + value;
         auto *list = curl_slist_append(headers.get(), header.c_str());
         if (!list)
             return {0, {}, "network_error", false};
         headers.release();
         headers.reset(list);
     }
-    Buffer buffer{{}, options_.max_body_bytes, false};
+    bool first = true;
+    for (const auto &[name, value] : request.query) {
+        if (name.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            return {0, {}, "network_error", false};
+        std::unique_ptr<char, decltype(&curl_free)> encoded_name(
+            curl_easy_escape(easy.get(), name.data(), static_cast<int>(name.size())), curl_free);
+        std::unique_ptr<char, decltype(&curl_free)> encoded_value(
+            curl_easy_escape(easy.get(), value.data(), static_cast<int>(value.size())), curl_free);
+        if (!encoded_name || !encoded_value)
+            return {0, {}, "network_error", false};
+        url += first ? "?" : "&";
+        first = false;
+        url += encoded_name.get();
+        url += '=';
+        url += encoded_value.get();
+    }
     const auto set = [&](CURLoption option, auto value) {
         return curl_easy_setopt(easy.get(), option, value) == CURLE_OK;
     };
-    if (!set(CURLOPT_URL, request.url.c_str()) || !set(CURLOPT_PROTOCOLS_STR, "https") ||
+    if (!set(CURLOPT_URL, url.c_str()) || !set(CURLOPT_PROTOCOLS_STR, "https") ||
         !set(CURLOPT_REDIR_PROTOCOLS_STR, "https") || !set(CURLOPT_FOLLOWLOCATION, 0L) ||
         !set(CURLOPT_SSL_VERIFYPEER, 1L) || !set(CURLOPT_SSL_VERIFYHOST, 2L) ||
         !set(CURLOPT_NOSIGNAL, 1L) ||
         !set(CURLOPT_CONNECTTIMEOUT_MS, options_.connect_timeout_ms) ||
-        !set(CURLOPT_TIMEOUT_MS, options_.timeout_ms) || !set(CURLOPT_POST, 1L) ||
-        !set(CURLOPT_POSTFIELDS, request.body.c_str()) ||
-        !set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size())) ||
-        !set(CURLOPT_HTTPHEADER, headers.get()) || !set(CURLOPT_ACCEPT_ENCODING, "") ||
+        !set(CURLOPT_TIMEOUT_MS, options_.timeout_ms) || !set(CURLOPT_HTTPGET, 1L) ||
+        !set(CURLOPT_HTTPHEADER, headers.get()) || !set(CURLOPT_ACCEPT_ENCODING, "gzip, deflate") ||
         !set(CURLOPT_WRITEFUNCTION, writeBody) || !set(CURLOPT_WRITEDATA, &buffer) ||
         (!options_.ca_file.empty() && !set(CURLOPT_CAINFO, options_.ca_file.c_str())))
         return {0, {}, "network_error", false};

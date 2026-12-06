@@ -9,6 +9,7 @@
 #include <sstream>
 
 namespace octopus::tool::web_search {
+
 namespace {
 
 bool utf8(const std::string &s, std::size_t &count, bool query = false) {
@@ -67,6 +68,7 @@ SearchRequest normalize(const nlohmann::json &args) {
     SearchRequest request;
     request.query = args.at("query").get<std::string>();
     request.max_results = args.value("max_results", 5);
+    request.category = args.value("category", std::string("general"));
     if (args.contains("language"))
         request.language = args.at("language").get<std::string>();
     if (args.contains("country")) {
@@ -85,7 +87,7 @@ std::string validate(const nlohmann::json &args) {
         if (!args.is_object() || !args.contains("query") || !args.at("query").is_string())
             return "query must be a string";
         for (const auto &item : args.items())
-            if (!member(" query max_results language country time_range ", item.key()))
+            if (!member(" query max_results language country time_range category ", item.key()))
                 return "Unknown argument";
         const auto query = args.at("query").get<std::string>();
         std::size_t count = 0;
@@ -97,6 +99,8 @@ std::string validate(const nlohmann::json &args) {
              args.at("max_results") > 10))
             return "max_results must be 1-10";
         const auto request = normalize(args);
+        if (request.category != "general" && request.category != "news")
+            return "Invalid category";
         if (request.language &&
             !member(
                 " aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr "
@@ -130,6 +134,8 @@ std::string validate(const nlohmann::json &args) {
 }
 
 bool validDate(const std::string &value) {
+    if (value.size() < 10 || value.size() > 64)
+        return false;
     static const std::regex syntax(
         R"((\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2}))?)");
     std::smatch parts;
@@ -189,18 +195,24 @@ Outcome run(const nlohmann::json &args, SearchEngine &engine,
     if (response.cancelled || (cancel && cancel->isCancellationRequested()))
         return Outcome::cancelled();
     if (response.error != SearchFailure::None)
-        return Outcome::failure(
-            DomainError::make(errorCode(response.error), std::string("Web search unavailable (") +
-                                                             errorCode(response.error) + ")"));
+        return Outcome::failure(DomainError::make(errorCode(response.error),
+                                                  std::string("Web search unavailable (") +
+                                                      errorCode(response.error) + ")",
+                                                  response.detail));
     if (!validDate(response.retrieved_at) || response.retrieved_at.size() <= 10)
         return Outcome::failure(
             DomainError::make("invalid_response", "Search retrieval time unavailable"));
-    nlohmann::json output = {{"provider", "perplexity"},
-                             {"query", request.query},
-                             {"retrieved_at", response.retrieved_at},
-                             {"recency_basis", request.time_range ? "publication" : "none"},
-                             {"results", nlohmann::json::array()},
-                             {"truncated", response.truncated}};
+    if (response.provider.empty())
+        return Outcome::failure(
+            DomainError::make("invalid_response", "Search identity unavailable"));
+    const auto basis = response.recency_basis == RecencyBasis::Upstream      ? "upstream"
+                       : response.recency_basis == RecencyBasis::Publication ? "publication"
+                                                                             : "none";
+    nlohmann::json output = {
+        {"provider", response.provider},         {"query", request.query},
+        {"retrieved_at", response.retrieved_at}, {"recency_basis", basis},
+        {"partial", response.partial},           {"results", nlohmann::json::array()},
+        {"truncated", response.truncated}};
     std::set<std::string> urls;
     for (auto &source : response.results) {
         if (!validUrl(source.url) || (source.published_at && !validDate(*source.published_at)) ||

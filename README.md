@@ -219,69 +219,91 @@ runtime backend selector.
 
 ## Web search
 
-Interactive chat includes `web.search`, backed by Perplexity Search (ranked
-passages, not remote LLM inference). Set `PERPLEXITY_API_KEY` in the environment
-before starting `octo`; never put it in a chat message or command arguments.
-Without a key, search returns `web.search.not_configured` and chat stays usable.
-The installed trusted tool declares `network.search`: searches run automatically,
-without a confirmation prompt, including without a TTY. `os.exec` still requires
-its existing per-call approval. Queries and filters leave this machine and can
-incur Perplexity charges. Debug mode records queries and results; the API key
-is excluded from tool arguments, activity, results and diagnostics. Native
-modules are trusted and the shell inherits the environment; this is not secret
-isolation.
+Interactive chat includes automatic `web.search` through SearXNG. The only
+built-in endpoint is **https://search.lumy.live/search**, using GET and
+`format=json`. No API key, commercial account, provider selector, dynamic
+instance discovery, automatic retry or fallback is used. Inference remains local;
+queries and filters go to the public instance operator and its upstream engines.
+Public availability, JSON access, supported filters and automation limits depend
+on that operator. Search can be rejected or rate limited; it has no SLA.
 
-The model is instructed to search for recent/changeable or unsupported specific
-facts, answer stable knowledge and text transformations directly, prefer local
-tools for machine state, and respect requests not to search. This is evaluated
-model behavior, not a mechanical offline guarantee. Qwen can still omit citations
-or misinterpret evidence; check sources for consequential claims. `ask` has no
-tools. No fetch, persistent cache, engine selector or remote inference was added.
+The native module passed HTTPS fixture, contract and installation checks. During
+2026-12-06 validation, the public endpoint rejected the general request and rate
+limited the news request. **Live acceptance remains pending**; historical JSON
+captures replayed successfully through the module, but do not establish current
+availability. Failed requests are reported without bypassing protection.
 
-Arguments: required UTF-8 `query` (1–600 characters, at most 2400 bytes, no
-controls or whitespace-only text); optional `max_results` (1–10, default 5),
-ISO 639-1 `language`, ISO 3166-1 alpha-2 `country` (normalized uppercase), and
-`time_range` (`hour`, `day`, `week`, `month`, `year`). Filters are omitted when
-absent. Results expose title, URL, snippets, nullable publication/update dates,
-UTC retrieval time, publication recency basis and a truncation flag. Empty
-results are successful evidence of no returned matches, not proof a fact is
-false. Publication time does not establish event time.
+The trusted tool declares `network.search` and runs without per-call approval,
+including without a TTY. `os.exec` retains its per-call shell approval. The model
+is instructed to search for recent/changeable or unsupported specific facts,
+use local tools for machine state, and respect requests not to search. This is
+model guidance, not a guaranteed offline mode. `ask` still has no tools. Qwen
+can omit citations, overstate excerpts or repeat search proposals after a failure
+until the general round limit; evaluation records those limits. Native modules are
+trusted in-process code, not isolated extensions. Debug records queries/results.
 
-Each turn receives the host UTC time and permits two search proposals (including
-invalid, failed or duplicate proposals), within the existing eight-round limit.
-Exact normalized duplicates return `web.search.duplicate_query` with the prior
-call ID; excess calls return `web.search.budget_exhausted` without invoking the
-handler. Search leaves the next catalog when exhausted; limits reset next turn.
-Prior results retain their original timestamps. Output is bounded to 16 KiB,
-HTTP decompressed bodies to 256 KiB, connect timeout to 5 s and request time to
-20 s. HTTPS certificate/hostname verification is enabled; redirects and automatic
-retries are disabled. libcurl 8.23.0 is a private module dependency through Conan,
-with TLS and asynchronous DNS required. Linux was verified; other systems and
-DNS cancellation timing remain unverified.
+Arguments are provider-neutral: required UTF-8 `query` (1–600 characters, at most
+2400 bytes, no controls or whitespace-only text), optional `max_results`
+(1–10/default 5), `category` (`general`/`news`, default `general`), ISO 639-1
+`language`, ISO 3166-1 alpha-2 `country`, and `time_range`
+(`hour`/`day`/`week`/`month`/`year`). This adapter sends categories and language
+(`all` when absent), fixes one page, and applies max_results locally.
+`country`, `hour` and `week` return `web.search.unsupported_filter` before HTTP;
+they are never silently approximated. Day/month/year depend on upstream support.
+The general schema does not promise every integration supports every filter.
 
-Offline checks and safe opt-in evaluation:
+Results expose an engine-provided identity, title, URL, bounded plain excerpts,
+nullable publication/update dates, actual UTC retrieval time, `recency_basis`,
+`partial` and `truncated`. For SearXNG, recency basis is `upstream` when requested,
+otherwise `none`; it does not guarantee publication or event recency. Missing or
+unrecognized publication dates stay null; human phrases such as “33 minutes ago”
+are never converted into invented timestamps. Updates remain null. `partial`
+means upstream failures; `truncated` means local clipping. No matches plus upstream
+failures is `provider_unavailable`, while an empty healthy response is success.
+Neither absence of matches nor partial coverage proves an event did not happen.
+
+The host clock and search budget remain per-turn: two proposals, including
+invalid/failed/duplicate proposals, within eight general tool rounds. Duplicate
+keys include defaulted category; errors preserve prior call IDs. Search leaves
+the next catalog on exhaustion and resets next turn. History is not compacted.
+Output is at most 16 KiB; decompressed HTTP bodies 256 KiB. HTTPS CA/hostname
+verification, 5 s connection/20 s operation deadlines, cooperative cancellation
+and disabled redirects are retained. libcurl is private to the module.
+
+For explicit host maintenance/testing, `OCTOPUS_SEARXNG_URL` can override the
+single endpoint (absolute HTTPS, no credentials/query/fragment, path ending
+`/search`); `OCTOPUS_SEARXNG_CA_BUNDLE` can select a trusted CA bundle. Neither
+comes from model arguments. These settings never select a fallback automatically
+or disable TLS validation. Loopback is only used by controlled test fixtures.
+
+Offline checks and opt-in probes:
 
 ```sh
-cmake --build build --target octopus_tests octopus_tool_tests
-./build/test/octopus_tool_tests '[web.search]'
-ctest --test-dir build -R 'web-search-http-fixture|tool-conformance|tool-module-registration' --output-on-failure
-cmake --build build --target octopus_web_search_probe
-./build/test/octopus_web_search_probe models/Qwen3.5-4B-Q4_K_M.gguf build/share/octopus/tools baseline
+cmake --build build --target octopus_tests octopus_tool_tests octopus_web_search_domain_tests
+ctest --test-dir build -R 'web-search|tool-conformance|tool-module-registration' --output-on-failure
+cmake --build build --target octopus_web_search_probe octopus_web_search_module_probe
 ./build/test/octopus_web_search_probe models/Qwen3.5-4B-Q4_K_M.gguf build/share/octopus/tools proposed
 ```
 
-The probe uses the complete builtin catalog with fake handlers only: no shell
-or paid network executes. It emits JSON lines containing calls, correlated
-results, inclusion in continuation, answers, full rendered prompts, prompt-token
-counts, generated tokens and elapsed time. It covers twelve short scenarios,
-including a two-turn date change, opt-out, missing key, injection and a batch.
-Inspect the evidence and factual support; exit zero alone does not establish
-acceptance. Optional final argument selects a case; `OCTOPUS_WEB_PROBE_SOURCES=3`
-or `5` varies source count for a controlled payload comparison. `baseline`
-removes web guidance while preserving the new catalog, clock and mechanical
-containment; it is not a replay of the old product. Live provider validation is
-separate and was not run in this delivery. The optional case `conflicting-sources`
-adds a focused check using two contradictory synthetic sources.
+`web-search-domain-dip` compiles/tests the core with an injected fake engine,
+without libcurl or concrete adapters. `web-search-http-fixture` checks GET,
+headers, UTF-8 parameter encoding, TLS, redirects, gzip bounds, timeout,
+cancellation and the actual native module on disposable HTTPS. Standalone
+transport/module fixture cases skip without the wrapper. Default CTest never
+queries the public instance. Recorded sanitized Lumy JSON subsets live under
+`tests/tools/web/search/fixtures/` with capture provenance.
+
+The Qwen probe uses the real model/full catalog and the actual search domain
+and adapter over fake HTTP; all other tool handlers are simulated. It never
+executes shell or public requests;
+it records calls, correlation, continuation inclusion, full prompt tokens,
+generation tokens, answers, fake HTTP attempt counts and time. Optional case selection/source-count controls
+remain. `OCTOPUS_WEB_PROBE_REPLAY` accepts a recorded module result with
+`captured_at` and `payload`; select `replay-news` for success or `replay-error`
+for an instance error. This does not perform a live search. Exit zero alone is
+not semantic acceptance. The separate `octopus_web_search_module_probe TOOL_ROOT
+JSON_ARGUMENTS` executes exactly one real module request; it is opt-in and can
+access the public endpoint when invoked. No fetch or article verification exists.
 
 ## Tools
 

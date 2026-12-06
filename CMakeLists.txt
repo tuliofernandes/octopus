@@ -15,11 +15,15 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/web/search/search.hpp
         src/tool/web/search/search.cpp
         src/tool/web/search/http.hpp
-        src/tool/web/search/http.cpp
-        src/tool/web/search/perplexity.hpp
-        src/tool/web/search/perplexity.cpp
+        src/tool/web/search/composition.hpp
+        src/tool/web/search/engines/composition.cpp
+        src/tool/web/search/engines/searxng/searxng.hpp
+        src/tool/web/search/engines/searxng/searxng.cpp
+        src/tool/web/search/transport/curl.hpp
+        src/tool/web/search/transport/curl.cpp
         src/tool/web/search/main.cpp
         tests/tools/web/search/search_test.cpp
+        tests/tools/web/search/domain_test.cpp
         include/octopus/tool/security.hpp
         src/tool/security.cpp
         include/octopus/cli/tool_approval.hpp
@@ -93,6 +97,7 @@ set(OCTOPUS_FORMAT_SOURCES
         test/integration/model_template_probe.cpp
         test/integration/tool_call_probe.cpp
         test/integration/web_search_probe.cpp
+        test/integration/web_search_module_probe.cpp
         test/llm/runtime_test.cpp
         test/models/contracts/model_integration_contract.hpp
         test/models/alibaba/qwen3_5/integration_test.cpp
@@ -154,7 +159,9 @@ octopus_add_tool(octopus_tool_os_exec CATEGORY os NAME exec
         CONFORMANCE tests/tools/os/exec/exec_test.cpp)
 octopus_add_tool(octopus_tool_web_search CATEGORY web NAME search
         SOURCES src/tool/web/search/main.cpp src/tool/web/search/search.cpp
-                src/tool/web/search/perplexity.cpp src/tool/web/search/http.cpp
+                src/tool/web/search/engines/composition.cpp
+                src/tool/web/search/engines/searxng/searxng.cpp
+                src/tool/web/search/transport/curl.cpp
         CONFORMANCE tests/tools/web/search/search_test.cpp)
 target_link_libraries(octopus_tool_web_search PRIVATE CURL::libcurl)
 get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)

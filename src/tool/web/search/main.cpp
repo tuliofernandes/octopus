@@ -1,5 +1,5 @@
+#include "composition.hpp"
 #include "octopus/tool/module.hpp"
-#include "perplexity.hpp"
 #include "search.hpp"
 
 namespace {
@@ -7,9 +7,8 @@ namespace {
 octopus::tool::Outcome execute(const nlohmann::json &args,
                                const octopus::core::CancellationToken *cancel,
                                octopus::tool::ActivitySink *) {
-    octopus::tool::web_search::CurlHttpTransport http;
-    octopus::tool::web_search::PerplexitySearchEngine engine(http);
-    return octopus::tool::web_search::run(args, engine, cancel);
+    auto dependencies = octopus::tool::web_search::composeSearch();
+    return octopus::tool::web_search::run(args, *dependencies.engine, cancel);
 }
 
 octopus::tool::ActivityDescriptor label(const nlohmann::json &args) {

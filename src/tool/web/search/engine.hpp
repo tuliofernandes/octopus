@@ -12,6 +12,7 @@ namespace octopus::tool::web_search {
 struct SearchRequest {
     std::string query;
     int max_results = 5;
+    std::string category = "general";
     std::optional<std::string> language, country, time_range;
 };
 
@@ -20,11 +21,12 @@ struct Source {
     std::vector<std::string> snippets;
     std::optional<std::string> published_at, updated_at;
 };
+enum class RecencyBasis { None, Publication, Upstream };
+
 enum class SearchFailure {
     None,
     NotConfigured,
-    AuthenticationFailed,
-    QuotaExceeded,
+    UnsupportedFilter,
     RateLimited,
     Timeout,
     NetworkError,
@@ -38,10 +40,8 @@ inline const char *errorCode(SearchFailure error) {
     switch (error) {
     case SearchFailure::NotConfigured:
         return "not_configured";
-    case SearchFailure::AuthenticationFailed:
-        return "authentication_failed";
-    case SearchFailure::QuotaExceeded:
-        return "quota_exceeded";
+    case SearchFailure::UnsupportedFilter:
+        return "unsupported_filter";
     case SearchFailure::RateLimited:
         return "rate_limited";
     case SearchFailure::Timeout:
@@ -68,13 +68,22 @@ struct SearchResponse {
     SearchFailure error = SearchFailure::None;
     bool cancelled = false;
     bool truncated = false;
+    std::string provider;
+    RecencyBasis recency_basis = RecencyBasis::None;
+    bool partial = false;
+    std::optional<std::string> detail;
 
     static SearchResponse success(std::vector<Source> sources, std::string time) {
-        return {std::move(sources), std::move(time), {}, false, false};
+        SearchResponse response;
+        response.results = std::move(sources);
+        response.retrieved_at = std::move(time);
+        return response;
     }
 
     static SearchResponse failure(SearchFailure code) {
-        return {{}, {}, std::move(code), false, false};
+        SearchResponse response;
+        response.error = code;
+        return response;
     }
 };
 

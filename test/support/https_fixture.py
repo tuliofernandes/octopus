@@ -4,6 +4,7 @@
 import argparse
 import gzip
 import http.server
+import json
 import os
 from pathlib import Path
 import ssl
@@ -11,37 +12,61 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def do_POST(self):
-        request_body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        if self.path == "/ok" and (
-            self.headers.get("Content-Type") != "application/json"
-            or self.headers.get("Authorization") != "Bearer fixture-key"
-            or request_body != b"{}"
+    def do_GET(self):
+        request = urllib.parse.urlsplit(self.path)
+        path = request.path
+        if (
+            self.headers.get("Accept") != "application/json, text/html;q=0.9"
+            or self.headers.get("Accept-Language") != "en"
+            or self.headers.get("User-Agent") != "Octopus/1.0"
+            or self.headers.get("Authorization") is not None
+            or int(self.headers.get("Content-Length", "0")) != 0
         ):
             self.send_response(400)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if self.path == "/delay":
+        if path == "/delay":
             time.sleep(3)
-        if self.path == "/redirect":
+        if path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/ok")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        body = b"x" * (1024 * 1024) if self.path == "/oversize" else b'{"ok":true}'
-        if self.path == "/compressed_oversize":
+        body = b"x" * (1024 * 1024) if path == "/oversize" else b'{"ok":true}'
+        if path == "/compressed_oversize":
             body = gzip.compress(b"x" * (1024 * 1024))
+        if path == "/search":
+            query = urllib.parse.parse_qs(request.query)
+            if query.get("format") != ["json"] or not query.get("q"):
+                self.send_response(400)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            response_fixture = os.environ.get("OCTOPUS_TEST_SEARXNG_RESPONSE")
+            body = json.dumps({
+                "query": query["q"][0],
+                "results": [{
+                    "title": "Fixture evidence",
+                    "url": "https://fixture.invalid/evidence",
+                    "content": "Fixture search evidence 731.",
+                    "publishedDate": None,
+                }],
+                "unresponsive_engines": [],
+            }).encode("utf-8")
+            if response_fixture:
+                body = Path(response_fixture).read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        if self.path == "/compressed_oversize":
+        if path == "/compressed_oversize":
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -75,7 +100,9 @@ def main():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         env = os.environ.copy()
-        env["OCTOPUS_TEST_HTTPS_URL"] = f"https://127.0.0.1:{server.server_port}"
+        env["OCTOPUS_TEST_HTTPS_URL"] = f"https://localhost:{server.server_port}"
+        env["OCTOPUS_SEARXNG_URL"] = env["OCTOPUS_TEST_HTTPS_URL"] + "/search"
+        env["OCTOPUS_SEARXNG_CA_BUNDLE"] = str(cert)
         env["OCTOPUS_TEST_HTTPS_CA"] = str(cert)
         try:
             return subprocess.run(args.command, env=env, check=False, timeout=20).returncode

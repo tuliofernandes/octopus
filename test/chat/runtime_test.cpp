@@ -1284,7 +1284,9 @@ TEST_CASE("web search turn snapshots time and contains duplicate and batch propo
                 return octopus::llm::ParseResult::success(
                     {"",
                      {{"", "web.search", {{"query", "q"}}},
-                      {"", "web.search", {{"query", "q"}, {"max_results", 5}}},
+                      {"",
+                       "web.search",
+                       {{"query", "q"}, {"max_results", 5}, {"category", "general"}}},
                       {"", "web.search", {{"query", "another"}}}}});
             return octopus::llm::ParseResult::success({raw.text});
         }

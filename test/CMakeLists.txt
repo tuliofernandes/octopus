@@ -60,8 +60,10 @@ foreach(identity IN LISTS tool_identities)
         set_tests_properties(tool-conformance-${identity} PROPERTIES TIMEOUT 20)
 endforeach()
 target_sources(octopus_tool_tests PRIVATE
-        ../src/tool/web/search/search.cpp ../src/tool/web/search/perplexity.cpp
-        ../src/tool/web/search/http.cpp)
+        ../src/tool/web/search/search.cpp
+        ../src/tool/web/search/engines/composition.cpp
+        ../src/tool/web/search/engines/searxng/searxng.cpp
+        ../src/tool/web/search/transport/curl.cpp)
 target_include_directories(octopus_tool_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(octopus_tool_tests PRIVATE octopus_tool Catch2::Catch2WithMain CURL::libcurl)
 target_compile_features(octopus_tool_tests PRIVATE cxx_std_17)
@@ -113,8 +115,29 @@ set_tests_properties(web-search-http-fixture PROPERTIES TIMEOUT 30)
 
 add_executable(octopus_web_search_probe EXCLUDE_FROM_ALL integration/web_search_probe.cpp)
 add_dependencies(octopus_web_search_probe ${OCTOPUS_TOOL_TARGETS})
+target_sources(octopus_web_search_probe PRIVATE
+        ../src/tool/web/search/search.cpp
+        ../src/tool/web/search/engines/searxng/searxng.cpp)
 target_include_directories(octopus_web_search_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(octopus_web_search_probe PRIVATE octopus_chat octopus_cli_modes
-        octopus_model_alibaba_qwen35 octopus_inference_llama_cpp llama)
+        octopus_model_alibaba_qwen35 octopus_inference_llama_cpp llama CURL::libcurl)
 target_compile_features(octopus_web_search_probe PRIVATE cxx_std_17)
 target_compile_options(octopus_web_search_probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(octopus_web_search_domain_tests
+        ../tests/tools/web/search/domain_test.cpp ../src/tool/web/search/search.cpp)
+target_include_directories(octopus_web_search_domain_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(octopus_web_search_domain_tests PRIVATE octopus_tool Catch2::Catch2WithMain)
+target_compile_definitions(octopus_web_search_domain_tests PRIVATE SOURCE_TOOL_ROOT="${PROJECT_SOURCE_DIR}/src/tool")
+target_compile_features(octopus_web_search_domain_tests PRIVATE cxx_std_17)
+target_compile_options(octopus_web_search_domain_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME web-search-domain-dip
+        COMMAND octopus_web_search_domain_tests "[web.search.domain]")
+set_tests_properties(web-search-domain-dip PROPERTIES TIMEOUT 20)
+
+add_executable(octopus_web_search_module_probe EXCLUDE_FROM_ALL
+        integration/web_search_module_probe.cpp)
+add_dependencies(octopus_web_search_module_probe ${OCTOPUS_TOOL_TARGETS})
+target_link_libraries(octopus_web_search_module_probe PRIVATE octopus_tool)
+target_compile_features(octopus_web_search_module_probe PRIVATE cxx_std_17)
+target_compile_options(octopus_web_search_module_probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
