@@ -2,6 +2,7 @@
 
 #include "octopus/core/cancellation.hpp"
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,7 @@ struct HttpResponse {
     long status = 0;
     std::string body, error;
     bool cancelled = false;
+    std::optional<std::string> retry_after = std::nullopt;
 };
 
 class HttpTransport {

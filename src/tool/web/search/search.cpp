@@ -213,6 +213,11 @@ Outcome run(const nlohmann::json &args, SearchEngine &engine,
         {"retrieved_at", response.retrieved_at}, {"recency_basis", basis},
         {"partial", response.partial},           {"results", nlohmann::json::array()},
         {"truncated", response.truncated}};
+    if (response.search_origin) {
+        output["search_origin"] = *response.search_origin;
+        output["http_status"] = response.http_status;
+        output["http_attempts"] = 1;
+    }
     std::set<std::string> urls;
     for (auto &source : response.results) {
         if (!validUrl(source.url) || (source.published_at && !validDate(*source.published_at)) ||

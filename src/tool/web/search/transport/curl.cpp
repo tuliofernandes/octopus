@@ -1,5 +1,7 @@
 #include "curl.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <curl/curl.h>
 #include <limits>
@@ -43,6 +45,62 @@ std::size_t writeBody(char *data, std::size_t size, std::size_t count, void *opa
     }
 }
 
+struct HeaderCapture {
+    std::optional<std::string> retry_after;
+    std::size_t bytes = 0;
+    bool invalid = false;
+};
+
+std::size_t captureHeader(char *data, std::size_t size, std::size_t count, void *opaque) noexcept {
+    if (size && count > std::numeric_limits<std::size_t>::max() / size)
+        return 0;
+    const auto bytes = size * count;
+    auto &capture = *static_cast<HeaderCapture *>(opaque);
+    if (bytes > 16384 || capture.bytes > 16384 - bytes) {
+        capture.invalid = true;
+        return bytes;
+    }
+    capture.bytes += bytes;
+    try {
+        std::string line(data, bytes);
+        if (line.rfind("HTTP/", 0) == 0) {
+            capture.retry_after.reset();
+            return bytes;
+        }
+        const auto colon = line.find(':');
+        if (colon == std::string::npos)
+            return bytes;
+        auto name = line.substr(0, colon);
+        std::transform(name.begin(), name.end(), name.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (name != "retry-after")
+            return bytes;
+        if (capture.retry_after) {
+            capture.invalid = true;
+            return bytes;
+        }
+        auto value = line.substr(colon + 1);
+        const auto begin = value.find_first_not_of(" \t");
+        const auto end = value.find_last_not_of(" \t\r\n");
+        if (begin == std::string::npos || end == std::string::npos || end < begin ||
+            end - begin + 1 > 128) {
+            capture.invalid = true;
+            return bytes;
+        }
+        value = value.substr(begin, end - begin + 1);
+        if (std::any_of(value.begin(), value.end(),
+                        [](unsigned char c) { return c < 32 || c >= 127; })) {
+            capture.invalid = true;
+            return bytes;
+        }
+        capture.retry_after = std::move(value);
+        return bytes;
+    } catch (...) {
+        capture.invalid = true;
+        return bytes;
+    }
+}
+
 } /* namespace */
 
 HttpResponse CurlHttpTransport::get(const HttpRequest &request,
@@ -65,6 +123,7 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
     Headers headers(nullptr, curl_slist_free_all);
     std::string url = request.url;
     Buffer buffer{{}, options_.max_body_bytes, false};
+    HeaderCapture response_headers;
     Easy easy(curl_easy_init(), curl_easy_cleanup);
     Multi multi(curl_multi_init(), curl_multi_cleanup);
     if (!easy || !multi)
@@ -105,6 +164,8 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         !set(CURLOPT_TIMEOUT_MS, options_.timeout_ms) || !set(CURLOPT_HTTPGET, 1L) ||
         !set(CURLOPT_HTTPHEADER, headers.get()) || !set(CURLOPT_ACCEPT_ENCODING, "gzip, deflate") ||
         !set(CURLOPT_WRITEFUNCTION, writeBody) || !set(CURLOPT_WRITEDATA, &buffer) ||
+        !set(CURLOPT_HEADERFUNCTION, captureHeader) ||
+        !set(CURLOPT_HEADERDATA, &response_headers) ||
         (!options_.ca_file.empty() && !set(CURLOPT_CAINFO, options_.ca_file.c_str())))
         return {0, {}, "network_error", false};
     if (curl_multi_add_handle(multi.get(), easy.get()) != CURLM_OK)
@@ -150,7 +211,11 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
     long status = 0;
     if (curl_easy_getinfo(easy.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK)
         return {0, {}, "network_error", false};
-    return {status, std::move(buffer.text), {}, false};
+    return {status,
+            std::move(buffer.text),
+            {},
+            false,
+            response_headers.invalid ? std::nullopt : std::move(response_headers.retry_after)};
 }
 
 } /* namespace octopus::tool::web_search */

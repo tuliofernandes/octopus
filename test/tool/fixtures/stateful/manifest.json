@@ -1,0 +1,9 @@
+{
+  "schema_version": 2,
+  "category": "test",
+  "name": "stateful",
+  "description": "Test fixture with Registry-owned module state.",
+  "parameters": {"type": "object", "additionalProperties": false},
+  "permissions": [],
+  "output_schema": {"type": "integer", "minimum": 1}
+}

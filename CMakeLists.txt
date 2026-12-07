@@ -33,6 +33,7 @@ set(OCTOPUS_FORMAT_SOURCES
         test/tool/support/conformance.cpp
         test/tool/conformance_test.cpp
         test/tool/fixtures/invalid_output/main.cpp
+        test/tool/fixtures/stateful/main.cpp
         include/octopus/chat/runtime.hpp
         src/chat/runtime.cpp
         test/chat/runtime_test.cpp
@@ -162,7 +163,8 @@ octopus_add_tool(octopus_tool_web_search CATEGORY web NAME search
                 src/tool/web/search/engines/composition.cpp
                 src/tool/web/search/engines/searxng/searxng.cpp
                 src/tool/web/search/transport/curl.cpp
-        CONFORMANCE tests/tools/web/search/search_test.cpp)
+        CONFORMANCE tests/tools/web/search/search_test.cpp
+        RESOURCES src/tool/web/search/engines/searxng/instances.json)
 target_link_libraries(octopus_tool_web_search PRIVATE CURL::libcurl)
 get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 

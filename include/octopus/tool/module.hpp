@@ -15,9 +15,14 @@ struct ToolModule {
     ActivityDescriptor (*label)(const nlohmann::json &) = nullptr;
     /* Optional rules that cannot be expressed in the parameter schema. */
     std::string (*validate_semantics)(const nlohmann::json &) = nullptr;
+    /* A stateful module creates one context per loaded registry. */
+    void *(*create)() = nullptr;
+    void (*destroy)(void *) = nullptr;
+    Outcome (*execute_stateful)(void *, const nlohmann::json &, const core::CancellationToken *,
+                                ActivitySink *) = nullptr;
 };
 
 using ToolModuleEntry = const ToolModule *(*)();
-inline constexpr unsigned kToolModuleVersion = 4;
+inline constexpr unsigned kToolModuleVersion = 5;
 
 } /* namespace octopus::tool */

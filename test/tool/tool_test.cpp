@@ -5,6 +5,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <fstream>
 #include <stdexcept>
+#include <unistd.h>
 using namespace octopus::tool;
 
 static std::string validateEmpty(const nlohmann::json &args) {
@@ -365,7 +366,7 @@ TEST_CASE("loader rejects ABI v3 before reading callbacks") {
     fs::copy_file(LEGACY_MODULE_PATH, dir / (std::string("tool") + TOOL_MODULE_SUFFIX),
                   fs::copy_options::overwrite_existing);
     Registry registry;
-    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v4"));
+    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v5"));
     fs::remove_all(root);
 }
 
@@ -566,4 +567,46 @@ TEST_CASE("network search is automatic and other capabilities remain protected",
     definition.permissions = {"network.search", "process.exec"};
     CHECK(policy.authorize(definition, call, nullptr).decision == ApprovalDecision::Deny);
     CHECK(requester.calls == 1);
+}
+
+TEST_CASE("stateful module belongs to a registry and survives borrowed callbacks",
+          "[tool.module]") {
+    ProgressHandler retained;
+    {
+        Registry first;
+        Registry second;
+        loadTools(first, STATEFUL_FIXTURE_ROOT);
+        loadTools(second, STATEFUL_FIXTURE_ROOT);
+        const auto *a = first.find("test.stateful");
+        const auto *b = second.find("test.stateful");
+        REQUIRE(a);
+        REQUIRE(b);
+        retained = a->handler;
+        CHECK(a->handler(nlohmann::json::object(), nullptr, nullptr).output == 1);
+        CHECK(a->handler(nlohmann::json::object(), nullptr, nullptr).output == 2);
+        CHECK(b->handler(nlohmann::json::object(), nullptr, nullptr).output == 1);
+    }
+    CHECK(retained(nlohmann::json::object(), nullptr, nullptr).output == 3);
+    retained = {};
+    Registry invalid;
+    CHECK_THROWS(loadTools(invalid, STATEFUL_INCOMPLETE_FIXTURE_ROOT));
+}
+
+TEST_CASE("stateful module destroys state before unloading its library", "[tool.module]") {
+    char path[] = "/tmp/octopus-module-log-XXXXXX";
+    const int fd = mkstemp(path);
+    REQUIRE(fd >= 0);
+    close(fd);
+    REQUIRE(setenv("OCTOPUS_STATEFUL_FIXTURE_LOG", path, 1) == 0);
+    {
+        Registry registry;
+        loadTools(registry, STATEFUL_FIXTURE_ROOT);
+    }
+    std::ifstream input(path);
+    std::string events((std::istreambuf_iterator<char>(input)), {});
+    unsetenv("OCTOPUS_STATEFUL_FIXTURE_LOG");
+    std::remove(path);
+    CHECK(events.rfind("create\ndestroy\n", 0) == 0);
+    if (events.find("unload") != std::string::npos)
+        CHECK(events == "create\ndestroy\nunload\n");
 }

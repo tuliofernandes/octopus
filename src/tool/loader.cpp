@@ -40,15 +40,32 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
         if (error || !entry)
             throw std::runtime_error("invalid tool entry point: " + path.string());
         const ToolModule *module = entry();
-        if (!module || module->version != kToolModuleVersion || !module->execute)
-            throw std::runtime_error("invalid tool module (expected ABI v4): " + path.string());
+        if (!module || module->version != kToolModuleVersion)
+            throw std::runtime_error("invalid tool module (expected ABI v5): " + path.string());
+        const bool stateful = module->create && module->destroy && module->execute_stateful;
+        if ((!stateful &&
+             (!module->execute || module->create || module->destroy || module->execute_stateful)) ||
+            (stateful && module->execute))
+            throw std::runtime_error("invalid tool module callbacks: " + path.string());
+        std::shared_ptr<void> state;
+        if (stateful) {
+            void *raw_state = module->create();
+            if (!raw_state)
+                throw std::runtime_error("tool module state creation failed: " + path.string());
+            const auto destroy = module->destroy;
+            state = std::shared_ptr<void>(raw_state,
+                                          [library, destroy](void *value) { destroy(value); });
+        }
         auto validate = module->validate_semantics;
         auto execute = module->execute;
         auto label = module->label;
+        auto execute_stateful = module->execute_stateful;
         if (!registry.addProgressive(
                 std::move(definition),
-                [library, execute](const auto &args, const auto *cancel, auto *sink) {
-                    return execute(args, cancel, sink);
+                [library, state, execute, execute_stateful](const auto &args, const auto *cancel,
+                                                            auto *sink) {
+                    return execute_stateful ? execute_stateful(state.get(), args, cancel, sink)
+                                            : execute(args, cancel, sink);
                 },
                 validate ? ArgumentValidator(
                                [library, validate](const auto &args) { return validate(args); })

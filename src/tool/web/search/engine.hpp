@@ -72,6 +72,9 @@ struct SearchResponse {
     RecencyBasis recency_basis = RecencyBasis::None;
     bool partial = false;
     std::optional<std::string> detail;
+    std::optional<std::string> search_origin;
+    long http_status = 0;
+    std::optional<std::string> retry_after;
 
     static SearchResponse success(std::vector<Source> sources, std::string time) {
         SearchResponse response;

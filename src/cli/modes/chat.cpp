@@ -34,6 +34,19 @@ const char *finishReasonName(llm::FinishReason reason) {
     return "unknown";
 }
 
+std::string diagnosticDigits(const std::string &text, const std::string &key, std::size_t limit) {
+    const auto found = text.find(key);
+    if (found == std::string::npos)
+        return {};
+    const auto start = found + key.size();
+    auto end = start;
+    while (end < text.size() && text[end] >= '0' && text[end] <= '9')
+        ++end;
+    if (end == start || end - start > limit)
+        return {};
+    return text.substr(start, end - start);
+}
+
 class ToolActivity final : public tool::ActivityObserver {
   public:
     explicit ToolActivity(TranscriptRenderer &renderer) : renderer_(renderer) {}
@@ -46,7 +59,7 @@ class ToolActivity final : public tool::ActivityObserver {
         renderer_.updateActivityDetail(detail.stream, detail.text);
     }
 
-    void finished(const tool::ActivityStart &, const tool::Result &result) override {
+    void finished(const tool::ActivityStart &event, const tool::Result &result) override {
         const bool failed =
             result.status != tool::Status::Success && result.status != tool::Status::Cancelled;
         std::string text;
@@ -54,7 +67,44 @@ class ToolActivity final : public tool::ActivityObserver {
             text = "Cancelled ";
         if (result.duration)
             text += formatToolDuration(*result.duration);
-        text += failed ? (text.empty() ? "error." : ", error.") : ".";
+        text += failed ? (text.empty() ? "error" : ", error") : "";
+        if (event.identity == "web.search" && result.error) {
+            const auto &code = result.error->code;
+            if (code == "web.search.rate_limited")
+                text += " (web search rate limited or cooling down)";
+            else if (code == "web.search.provider_rejected")
+                text += " (web search provider rejected the request)";
+            else if (code == "web.search.provider_unavailable")
+                text += " (web search provider unavailable)";
+            else if (code == "web.search.not_configured")
+                text += " (web search not configured)";
+            else if (code == "web.search.timeout")
+                text += " (web search timed out)";
+            else if (code == "web.search.network_error")
+                text += " (web search network error)";
+            else if (code == "web.search.invalid_response")
+                text += " (invalid web search response)";
+            else if (code == "web.search.budget_exhausted")
+                text += " (web search attempt budget exhausted)";
+            else if (code == "web.search.duplicate_query")
+                text += " (duplicate web search)";
+            else if (code == "web.search.unsupported_filter") {
+                text += " (unsupported filter";
+                if (result.error->details &&
+                    (*result.error->details == "country" || *result.error->details == "time_range"))
+                    text += ": " + *result.error->details;
+                text += ")";
+            }
+            if (result.error->details) {
+                const auto status = diagnosticDigits(*result.error->details, "HTTP ", 3);
+                if (status.size() == 3)
+                    text += " HTTP " + status;
+                const auto wait = diagnosticDigits(*result.error->details, "cooldown_seconds=", 20);
+                if (!wait.empty())
+                    text += " (retry after " + wait + " s)";
+            }
+        }
+        text += ".";
         renderer_.finishActivity(text, failed);
     }
 

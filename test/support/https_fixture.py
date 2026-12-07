@@ -35,6 +35,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/delay":
             time.sleep(3)
+        if path in ("/retry_after", "/retry_after_duplicate", "/retry_after_long"):
+            self.send_response(429)
+            if path == "/retry_after":
+                self.send_header("Retry-After", "120")
+            elif path == "/retry_after_duplicate":
+                self.send_header("Retry-After", "120")
+                self.send_header("Retry-After", "invalid value")
+            else:
+                self.send_header("Retry-After", "9" * 1024)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/ok")

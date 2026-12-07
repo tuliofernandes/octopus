@@ -107,6 +107,9 @@ add_test(NAME tool-conformance-missing-cases
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tool_conformance_gate_test.cmake)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME searxng-catalog-generator
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/support/searxng_catalog_test.py)
+set_tests_properties(searxng-catalog-generator PROPERTIES TIMEOUT 10)
 find_program(OPENSSL_EXECUTABLE NAMES openssl REQUIRED)
 add_test(NAME web-search-http-fixture
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/support/https_fixture.py
@@ -141,3 +144,19 @@ add_dependencies(octopus_web_search_module_probe ${OCTOPUS_TOOL_TARGETS})
 target_link_libraries(octopus_web_search_module_probe PRIVATE octopus_tool)
 target_compile_features(octopus_web_search_module_probe PRIVATE cxx_std_17)
 target_compile_options(octopus_web_search_module_probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+foreach(mode stateful stateful_incomplete)
+        add_library(octopus_${mode}_tool MODULE tool/fixtures/stateful/main.cpp)
+        target_include_directories(octopus_${mode}_tool PRIVATE ${PROJECT_SOURCE_DIR}/include)
+        target_compile_features(octopus_${mode}_tool PRIVATE cxx_std_17)
+        target_link_libraries(octopus_${mode}_tool PRIVATE nlohmann_json::nlohmann_json)
+        set_target_properties(octopus_${mode}_tool PROPERTIES PREFIX "" OUTPUT_NAME "tool"
+                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${mode}-fixtures/test/stateful")
+        configure_file(tool/fixtures/stateful/manifest.json
+                "${CMAKE_CURRENT_BINARY_DIR}/${mode}-fixtures/test/stateful/manifest.json" COPYONLY)
+        add_dependencies(octopus_tool_tests octopus_${mode}_tool)
+endforeach()
+target_compile_definitions(octopus_stateful_incomplete_tool PRIVATE OCTOPUS_STATEFUL_FIXTURE_INCOMPLETE=1)
+target_compile_definitions(octopus_tool_tests PRIVATE
+        STATEFUL_FIXTURE_ROOT="${CMAKE_CURRENT_BINARY_DIR}/stateful-fixtures"
+        STATEFUL_INCOMPLETE_FIXTURE_ROOT="${CMAKE_CURRENT_BINARY_DIR}/stateful_incomplete-fixtures")

@@ -181,6 +181,13 @@ TEST_CASE("HTTPS GET transport bounds decoded data and preserves query encoding"
     const auto encoded = http.get(request, nullptr);
     REQUIRE(encoded.status == 200);
     CHECK(nlohmann::json::parse(encoded.body)["query"] == "C++ & ciência=100%");
+    const auto retry = http.get(fixtureRequest(std::string(url) + "/retry_after"), nullptr);
+    CHECK(retry.status == 429);
+    CHECK(retry.retry_after == "120");
+    CHECK_FALSE(
+        http.get(fixtureRequest(std::string(url) + "/retry_after_duplicate"), nullptr).retry_after);
+    CHECK_FALSE(
+        http.get(fixtureRequest(std::string(url) + "/retry_after_long"), nullptr).retry_after);
     request = fixtureRequest(std::string(url) + "/redirect");
     CHECK(http.get(request, nullptr).status == 302);
     for (const auto &path : {"/oversize", "/compressed_oversize"})
@@ -307,4 +314,185 @@ TEST_CASE("SearXNG does not accept unbounded timestamp precision", "[web.search]
     const auto response = engine.search(normalize({{"query", "fixture"}}), nullptr);
     REQUIRE(response.error == SearchFailure::None);
     CHECK_FALSE(response.results[0].published_at);
+}
+
+TEST_CASE("SearXNG reports sanitized HTTP status without response bodies", "[web.search]") {
+    Http http;
+    SearxngSearchEngine engine(http, config, clock_fixture);
+    for (const long status : {302L, 401L, 403L, 429L, 503L}) {
+        http.response = {status, "sensitive upstream body", {}, false};
+        const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
+        REQUIRE(result.detail);
+        CHECK(result.detail->find("HTTP " + std::to_string(status)) != std::string::npos);
+        CHECK(result.detail->find("sensitive") == std::string::npos);
+    }
+}
+
+TEST_CASE("SearXNG pool respects cooldown without retrying an operation", "[web.search.pool]") {
+    Http http;
+    auto now = std::chrono::steady_clock::time_point{};
+    auto wall = std::chrono::system_clock::time_point{};
+    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
+    http.response = {429, "", "", false};
+    http.response.retry_after = "120";
+    CHECK(pool.search(normalize({{"query", "first"}}), nullptr).error ==
+          SearchFailure::RateLimited);
+    CHECK(http.calls == 1);
+    now += std::chrono::seconds(119);
+    CHECK(pool.search(normalize({{"query", "another"}}), nullptr).error ==
+          SearchFailure::RateLimited);
+    CHECK(http.calls == 1);
+    now += std::chrono::seconds(1);
+    http.response = {200, R"({"results":[]})", "", false};
+    CHECK(pool.search(normalize({{"query", "after"}}), nullptr).error == SearchFailure::None);
+    CHECK(http.calls == 2);
+}
+
+TEST_CASE("SearXNG pool chooses another origin only for a later operation", "[web.search.pool]") {
+    Http http;
+    auto now = std::chrono::steady_clock::time_point{};
+    auto wall = std::chrono::system_clock::time_point{};
+    SearxngPool pool(
+        http, {"https://a.example/search", "https://b.example/search"}, [&] { return now; },
+        [&] { return wall; });
+    http.response = {429, "", "", false};
+    http.response.retry_after = "120";
+    CHECK(pool.search(normalize({{"query", "first"}}), nullptr).error ==
+          SearchFailure::RateLimited);
+    CHECK(http.calls == 1);
+    CHECK(http.request.url == "https://a.example/search");
+    http.response = {200, R"({"results":[]})", "", false};
+    CHECK(pool.search(normalize({{"query", "second"}}), nullptr).error == SearchFailure::None);
+    CHECK(http.calls == 2);
+    CHECK(http.request.url == "https://b.example/search");
+    CHECK(pool.search(normalize({{"query", "third"}}), nullptr).error == SearchFailure::None);
+    CHECK(http.request.url == "https://b.example/search");
+}
+
+TEST_CASE("SearXNG retry-after dates and untrusted values bound eligibility", "[web.search.pool]") {
+    Http http;
+    auto now = std::chrono::steady_clock::time_point{};
+    auto wall = std::chrono::system_clock::from_time_t(0);
+    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
+    http.response = {429, "", "", false};
+    http.response.retry_after = "Thu, 01 Jan 1970 00:02:00 GMT";
+    CHECK(pool.search(normalize({{"query", "one"}}), nullptr).error == SearchFailure::RateLimited);
+    now += std::chrono::seconds(119);
+    CHECK(pool.search(normalize({{"query", "two"}}), nullptr).error == SearchFailure::RateLimited);
+    CHECK(http.calls == 1);
+    now += std::chrono::seconds(1);
+    http.response.retry_after = "999999999999999999999999999999999999";
+    CHECK(pool.search(normalize({{"query", "three"}}), nullptr).error ==
+          SearchFailure::RateLimited);
+    now += std::chrono::hours(24 * 365);
+    CHECK(pool.search(normalize({{"query", "four"}}), nullptr).error == SearchFailure::RateLimited);
+    CHECK(http.calls == 2);
+}
+
+TEST_CASE("pool reports selected origin and HTTP status on success", "[web.search.pool]") {
+    Http http;
+    SearxngPool pool(http, {"https://a.example/search"});
+    const auto result = run({{"query", "evidence"}}, pool, nullptr);
+    REQUIRE(result.output);
+    CHECK(result.output->at("search_origin") == "https://a.example:443");
+    CHECK(result.output->at("http_status") == 200);
+    CHECK(result.output->at("http_attempts") == 1);
+}
+
+TEST_CASE("pool handles service failures, invalid clocks and suspended origins",
+          "[web.search.pool]") {
+    Http http;
+    auto now = std::chrono::steady_clock::time_point{};
+    auto wall = std::chrono::system_clock::time_point::min();
+    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
+    http.response = {503, "server html must not leak", "", false};
+    http.response.retry_after = "Thu, 01 Jan 1970 01:00:00 GMT";
+    auto result = pool.search(normalize({{"query", "q"}}), nullptr);
+    CHECK(result.error == SearchFailure::ProviderUnavailable);
+    REQUIRE(result.detail);
+    CHECK(result.detail->find("source=local") != std::string::npos);
+    now += std::chrono::seconds(59);
+    result = pool.search(normalize({{"query", "q2"}}), nullptr);
+    CHECK(result.error == SearchFailure::ProviderUnavailable);
+    REQUIRE(result.detail);
+    CHECK(result.detail->find("cooldown_seconds=1") != std::string::npos);
+    CHECK(result.detail->find("http_attempts=0") != std::string::npos);
+    CHECK(http.calls == 1);
+    now += std::chrono::seconds(1);
+    http.response = {403, "challenge", "", false};
+    CHECK(pool.search(normalize({{"query", "q3"}}), nullptr).error ==
+          SearchFailure::ProviderRejected);
+    CHECK(pool.search(normalize({{"query", "q4"}}), nullptr).error ==
+          SearchFailure::ProviderRejected);
+    CHECK(http.calls == 2);
+}
+
+TEST_CASE("pool honors server wait for 503 and fallback for invalid retry metadata",
+          "[web.search.pool]") {
+    Http http;
+    auto now = std::chrono::steady_clock::time_point{};
+    auto wall = std::chrono::system_clock::time_point{};
+    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
+    http.response = {503, "", "", false};
+    http.response.retry_after = "300";
+    const auto result = pool.search(normalize({{"query", "q"}}), nullptr);
+    REQUIRE(result.detail);
+    CHECK(result.detail->find("source=server") != std::string::npos);
+    now += std::chrono::seconds(299);
+    CHECK(pool.search(normalize({{"query", "q"}}), nullptr).error ==
+          SearchFailure::ProviderUnavailable);
+    CHECK(http.calls == 1);
+    now += std::chrono::seconds(1);
+    http.response.retry_after = "bad\r\nheader";
+    CHECK(pool.search(normalize({{"query", "q"}}), nullptr).error ==
+          SearchFailure::ProviderUnavailable);
+    now += std::chrono::seconds(119);
+    CHECK(pool.search(normalize({{"query", "q"}}), nullptr).error ==
+          SearchFailure::ProviderUnavailable);
+    CHECK(http.calls == 2);
+}
+
+TEST_CASE("aliases of the same HTTPS origin share admission state", "[web.search.pool]") {
+    Http http;
+    auto now = std::chrono::steady_clock::time_point{};
+    SearxngPool pool(http, {"https://a.example/search", "https://A.EXAMPLE:443/search"},
+                     [&] { return now; });
+    http.response = {429, "", "", false};
+    CHECK(pool.search(normalize({{"query", "a"}}), nullptr).error == SearchFailure::RateLimited);
+    CHECK(pool.search(normalize({{"query", "b"}}), nullptr).error == SearchFailure::RateLimited);
+    CHECK(http.calls == 1);
+}
+
+TEST_CASE("invalid pool endpoint never exposes credentials or query", "[web.search.pool]") {
+    Http http;
+    SearxngPool pool(http, {"https://user:secret@host/search?key=secret"});
+    const auto result = pool.search(normalize({{"query", "hello"}}), nullptr);
+    CHECK(result.error == SearchFailure::NotConfigured);
+    CHECK(http.calls == 0);
+    REQUIRE(result.detail);
+    CHECK(result.detail->find("secret") == std::string::npos);
+    CHECK(result.detail->find("https://") == std::string::npos);
+}
+
+TEST_CASE("host pool resolution handles precedence, empty lists and limits", "[web.search.pool]") {
+    auto settings = resolveSearxngSettings("https://a.example/search,https://b.example/search",
+                                           "https://ignored.example/search", "90");
+    CHECK(settings.endpoints ==
+          std::vector<std::string>{"https://a.example/search", "https://b.example/search"});
+    CHECK(settings.fallback == std::chrono::seconds(90));
+    settings = resolveSearxngSettings(nullptr, "https://manual.example/search", "bad");
+    CHECK(settings.endpoints == std::vector<std::string>{"https://manual.example/search"});
+    CHECK(settings.fallback == std::chrono::seconds(60));
+    settings = resolveSearxngSettings("", "https://ignored.example/search", nullptr);
+    CHECK(settings.endpoints.empty());
+    settings = resolveSearxngSettings("https://a.example/search,,https://b.example/search", nullptr,
+                                      nullptr);
+    CHECK(settings.endpoints.empty());
+    settings = resolveSearxngSettings("https://a.example/search,https://A.EXAMPLE:443/search",
+                                      nullptr, nullptr);
+    CHECK(settings.endpoints.size() == 1);
+    std::string too_many;
+    for (int i = 0; i < 21; ++i)
+        too_many += (i ? "," : "") + std::string("https://a.example/search");
+    CHECK(resolveSearxngSettings(too_many.c_str(), nullptr, nullptr).endpoints.empty());
 }

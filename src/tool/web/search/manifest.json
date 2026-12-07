@@ -68,6 +68,15 @@
   "output_schema": {
     "type": "object",
     "properties": {
+      "search_origin": {
+        "type": "string"
+      },
+      "http_status": {
+        "type": "integer"
+      },
+      "http_attempts": {
+        "type": "integer"
+      },
       "provider": {
         "type": "string",
         "minLength": 1

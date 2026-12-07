@@ -1,0 +1,574 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-07T20:20:51Z",
+  "source_url": "https://searx.space/data/instances.json",
+  "source_sha256": "30493aaff3997626961426b7ee13197313f5010e0e485ccf539ec591d1d69207",
+  "directory_timestamp": 1796668638,
+  "selection": "Primary public HTTPS origins with directory HTTP 200; ranked by directory search success and monthly uptime. Known alternative URLs and identical published contact URLs are deduplicated. Distinct origins do not establish independent operators or quotas. No API qualification is implied.",
+  "instances": [
+    {
+      "origin": "https://search.banke.cloud/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+, ?",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.46
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:43.411288+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1043,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.chocolatemoo53.com/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 76.53
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:44.454548+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 200,
+        "content_type": "text/html; charset=utf-8",
+        "json_valid": false,
+        "reason": "non-JSON response (body discarded)",
+        "elapsed_ms": 717,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.dnslister.com/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "E",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 100.0
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:45.172094+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 793,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.femboy.ad/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.7
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:45.965703+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1294,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.hbubli.cc/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": "https://hbubli.cc/contact",
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.92
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:47.260024+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1258,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.lumy.live/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+8db8dcca1",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 96.16
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:48.518163+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1006,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.rhscz.eu/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": "mailto:rhs@rhscz.eu",
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.93
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:49.523930+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1511,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.utilibre.org/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 100.0
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:51.035502+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1136,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://search.zina.dev/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.6
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:52.171977+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1052,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searx.dresden.network/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "F",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.7
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:53.223920+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1501,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searx.linxx.net/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 100.0
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:54.725099+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 403,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1068,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searx.oloke.xyz/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": "mailto:me@oloke.xyz",
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.96
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:55.793179+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 202,
+        "content_type": "text/html; charset=utf-8",
+        "json_valid": false,
+        "reason": "non-JSON response (body discarded)",
+        "elapsed_ms": 1297,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searx.sev.monster/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+fb4f59582",
+      "contact_url": "https://sev.monster/contact.php",
+      "http_status": 200,
+      "tls_grade": "E",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.15
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:57.090664+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 418,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 823,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searx.tiekoetter.com/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.4+e734a72f5 (0345ed2f0)",
+      "contact_url": "mailto:searx@tiekoetter.com",
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.93
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:57.913355+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1318,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searxng.deggo.fyi/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": "mailto:heavy@deggo.fyi",
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 98.34
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:24:59.231476+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 418,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1102,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searxng.eshnetwork.space/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 98.73
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:25:00.333171+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 777,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searxng.jaydenha.uk/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.10.19+81371861f",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.59
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:25:01.110500+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1428,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://searxng.paralaxitaentomology.org/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": "",
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.65
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:25:02.538840+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 403,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1050,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://shrt.win/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.12.6+410179429",
+      "contact_url": "https://help.shrt.win/",
+      "http_status": 200,
+      "tls_grade": "A+",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 100.0
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:25:03.589407+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1006,
+        "status": "rejected"
+      }
+    },
+    {
+      "origin": "https://sx.catgirl.cloud/",
+      "operator": null,
+      "network_type": "normal",
+      "version": "2026.10.25+54ca1d9c",
+      "contact_url": null,
+      "http_status": 200,
+      "tls_grade": "E",
+      "uptime": {
+        "uptimeDay": 100.0,
+        "uptimeWeek": 100.0,
+        "uptimeMonth": 100.0,
+        "uptimeYear": 99.99
+      },
+      "directory_search_success_percentage": 100.0,
+      "alternative_origins": [],
+      "qualification": {
+        "checked_at": "2026-12-07T20:25:04.595314+00:00",
+        "query": "Linux kernel release",
+        "category": "general",
+        "language": "all",
+        "http_attempts": 1,
+        "http_status": 429,
+        "reason": "HTTP rejection; no further request to origin",
+        "elapsed_ms": 1499,
+        "status": "rejected"
+      }
+    }
+  ]
+}

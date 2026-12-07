@@ -1309,7 +1309,22 @@ TEST_CASE("web search turn snapshots time and contains duplicate and batch propo
     octopus::tool::Executor executor(registry, policy);
     std::string time = "2026-12-05T00:00:00Z";
     octopus::chat::Runtime chat(llm, registry, executor, {}, 8, [&] { return time; });
-    REQUIRE(chat.turn("who leads X?", nullptr));
+
+    struct Observer : octopus::tool::ActivityObserver {
+        std::vector<std::string> codes;
+
+        void started(const octopus::tool::ActivityStart &) override {}
+
+        void finished(const octopus::tool::ActivityStart &,
+                      const octopus::tool::Result &result) override {
+            if (result.error)
+                codes.push_back(result.error->code);
+        }
+    } observer;
+
+    REQUIRE(chat.turn("who leads X?", nullptr, nullptr, &observer));
+    CHECK(std::find(observer.codes.begin(), observer.codes.end(), "web.search.budget_exhausted") !=
+          observer.codes.end());
     REQUIRE(compiler.requests.size() == 2);
     const auto &first = compiler.requests[0].messages;
     REQUIRE(first.front().role == octopus::llm::Role::Developer);
@@ -1384,10 +1399,162 @@ TEST_CASE("search bounds count failed proposals and preserve accepted work on ca
     CHECK(nlohmann::json::parse(chat.history().messages[3].content)["error"]["code"] ==
           "web.search.not_configured");
     CHECK(nlohmann::json::parse(chat.history().messages[4].content)["error"]["code"] ==
-          "web.search.budget_exhausted");
+          "web.search.service_unavailable");
     backend.calls = 0;
     cancel = true;
     CHECK(chat.turn("again", nullptr).status == octopus::chat::TurnStatus::Cancelled);
     CHECK(executed == 2);
     CHECK(nlohmann::json::parse(chat.history().messages.back().content)["status"] == "cancelled");
+}
+
+TEST_CASE("terminal web failure contains later web and shell proposals in the turn",
+          "[web.search]") {
+    struct Parser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"", "web.search", {{"query", "first"}}},
+                      {"", "os.exec", {{"command", "curl example.org"}}},
+                      {"", "web.search", {{"query", "different"}}}}});
+            if (raw.text == "local")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "os.exec", {{"command", "uptime"}}}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    Compiler compiler;
+
+    struct Sequence : octopus::llm::InferenceBackend {
+        int calls = 0;
+
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            const auto text = calls++ == 0 ? "call" : calls == 2 ? "local" : "done";
+            return octopus::llm::InferenceResult::success(
+                {text, octopus::llm::FinishReason::EndOfGeneration, 0});
+        }
+    } backend;
+
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int web = 0, shell = 0;
+    REQUIRE(
+        registry.add({"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
+                     [&](const auto &, const auto *) {
+                         ++web;
+                         return octopus::tool::Outcome::failure(
+                             octopus::tool::DomainError::make("rate_limited", "Unavailable"));
+                     }));
+    REQUIRE(registry.add({"os", "exec", "exec", {{"type", "object"}}, {}, {{"type", "object"}}},
+                         [&](const auto &, const auto *) {
+                             ++shell;
+                             return octopus::tool::Outcome::success(nlohmann::json::object());
+                         }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    REQUIRE(chat.turn("question", nullptr));
+    CHECK(web == 1);
+    CHECK(shell == 0);
+    REQUIRE(compiler.requests.size() == 1);
+    CHECK(nlohmann::json::parse(chat.history().messages[4].content)["status"] == "failure");
+    CHECK(chat.history().messages.back().content.find("rate limited") != std::string::npos);
+    const auto next = chat.turn("check local uptime", nullptr);
+    CHECK(next);
+    CHECK(web == 1);
+    CHECK(shell == 1);
+}
+
+TEST_CASE("chat displays a useful sanitized web filter diagnostic", "[web.search]") {
+    struct Parser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "web.search", {{"query", "news"}}}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    Compiler compiler;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    REQUIRE(registry.add(
+        {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
+        [](const auto &, const auto *) {
+            return octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
+                "unsupported_filter", "Unsupported filter", "time_range"));
+        },
+        {},
+        [](const auto &) { return octopus::tool::ActivityDescriptor{"Searching web", "news"}; }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    octopus::ChatPresentation presentation;
+    presentation.capabilities = {true, true, true, true, true, false, 80};
+    std::istringstream input("news\n");
+    std::ostringstream output, errors;
+    REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
+            0);
+    CHECK(visibleTranscript(output.str()).find("unsupported filter: time_range") !=
+          std::string::npos);
+}
+
+TEST_CASE("chat distinguishes web failure status, cooldown, filter and budget", "[web.search]") {
+    struct Parser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "web.search", {{"query", "news"}}}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    struct Case {
+        std::string code, detail, expected;
+    };
+
+    for (const auto &test :
+         std::vector<Case>{{"rate_limited", "HTTP 429; cooldown_seconds=120; secret=hidden",
+                            "rate limited or cooling down) HTTP 429 (retry after 120 s)"},
+                           {"provider_rejected", "HTTP 403; secret=hidden",
+                            "provider rejected the request) HTTP 403"},
+                           {"unsupported_filter", "time_range", "unsupported filter: time_range"},
+                           {"budget_exhausted", "", "attempt budget exhausted"}}) {
+        Compiler compiler;
+        Backend backend;
+        octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+        octopus::llm::Runtime llm(model, backend);
+        octopus::tool::Registry registry;
+        REQUIRE(registry.add(
+            {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
+            [&](const auto &, const auto *) {
+                return octopus::tool::Outcome::failure(
+                    octopus::tool::DomainError::make(test.code, "Unavailable", test.detail));
+            },
+            {},
+            [](const auto &) {
+                return octopus::tool::ActivityDescriptor{"Searching web", "news"};
+            }));
+        octopus::tool::AllowAllSecurityPolicy policy;
+        octopus::tool::Executor executor(registry, policy);
+        octopus::chat::Runtime chat(llm, registry, executor, {});
+        octopus::ChatPresentation presentation;
+        presentation.capabilities = {true, true, true, true, true, false, 160};
+        std::istringstream input("news\n");
+        std::ostringstream output, errors;
+        REQUIRE(
+            octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
+            0);
+        const auto screen = visibleTranscript(output.str());
+        INFO(test.code);
+        CHECK(screen.find(test.expected) != std::string::npos);
+        CHECK(screen.find("secret=hidden") == std::string::npos);
+    }
 }

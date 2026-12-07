@@ -6,6 +6,7 @@
 #include <cctype>
 #include <charconv>
 #include <curl/curl.h>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string_view>
@@ -36,6 +37,25 @@ bool validEndpoint(const std::string &endpoint) {
     return part(CURLUPART_SCHEME) == "https" && host && !host->empty() && path &&
            path->size() >= 7 && path->compare(path->size() - 7, 7, "/search") == 0 &&
            !part(CURLUPART_USER) && !part(CURLUPART_PASSWORD);
+}
+
+std::string originKey(const std::string &endpoint) {
+    if (!validEndpoint(endpoint))
+        return endpoint;
+    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(), curl_url_cleanup);
+    if (!url || curl_url_set(url.get(), CURLUPART_URL, endpoint.c_str(), 0) != CURLUE_OK)
+        return endpoint;
+    char *host_raw = nullptr;
+    if (curl_url_get(url.get(), CURLUPART_HOST, &host_raw, 0) != CURLUE_OK)
+        return endpoint;
+    std::unique_ptr<char, decltype(&curl_free)> host(host_raw, curl_free);
+    char *port_raw = nullptr;
+    curl_url_get(url.get(), CURLUPART_PORT, &port_raw, CURLU_DEFAULT_PORT);
+    std::unique_ptr<char, decltype(&curl_free)> port(port_raw, curl_free);
+    std::string key(host.get());
+    std::transform(key.begin(), key.end(), key.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return key + ":" + (port ? port.get() : "443");
 }
 
 void appendCodepoint(std::string &out, unsigned cp) {
@@ -183,19 +203,19 @@ SearchResponse SearxngSearchEngine::search(const SearchRequest &request,
             return SearchResponse::failure(SearchFailure::ResponseTooLarge);
         return SearchResponse::failure(SearchFailure::NetworkError);
     }
-    if (http.status == 403) {
-        auto failure = SearchResponse::failure(SearchFailure::ProviderRejected);
-        failure.detail = "HTTP 403: instance access or JSON configuration rejected";
+    if (http.status != 200) {
+        const auto error = http.status == 401   ? SearchFailure::NotConfigured
+                           : http.status == 429 ? SearchFailure::RateLimited
+                           : http.status >= 500 ? SearchFailure::ProviderUnavailable
+                                                : SearchFailure::ProviderRejected;
+        auto failure = SearchResponse::failure(error);
+        failure.detail = http.status == 403
+                             ? "HTTP 403: instance access or JSON configuration rejected"
+                             : "HTTP " + std::to_string(http.status);
+        failure.http_status = http.status;
+        failure.retry_after = http.retry_after;
         return failure;
     }
-    if (http.status == 401)
-        return SearchResponse::failure(SearchFailure::NotConfigured);
-    if (http.status == 429)
-        return SearchResponse::failure(SearchFailure::RateLimited);
-    if (http.status >= 500)
-        return SearchResponse::failure(SearchFailure::ProviderUnavailable);
-    if (http.status != 200)
-        return SearchResponse::failure(SearchFailure::ProviderRejected);
     if (http.body.size() > 256 * 1024)
         return SearchResponse::failure(SearchFailure::ResponseTooLarge);
     try {
@@ -247,6 +267,166 @@ SearchResponse SearxngSearchEngine::search(const SearchRequest &request,
     } catch (...) {
         return SearchResponse::failure(SearchFailure::InvalidResponse);
     }
+}
+
+namespace {
+
+std::optional<std::uint64_t> retrySeconds(const std::optional<std::string> &value,
+                                          std::chrono::system_clock::time_point wall) {
+    if (!value || value->empty() || value->size() > 128)
+        return std::nullopt;
+    const auto &text = *value;
+    if (std::all_of(text.begin(), text.end(),
+                    [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+        std::uint64_t result = 0;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
+        if (parsed.ec == std::errc::result_out_of_range)
+            return std::numeric_limits<std::uint64_t>::max();
+        return parsed.ec == std::errc{} ? std::optional<std::uint64_t>(result) : std::nullopt;
+    }
+    for (const unsigned char c : text)
+        if (c < 32 || c >= 127)
+            return std::nullopt;
+    const auto date = curl_getdate(text.c_str(), nullptr);
+    if (date == static_cast<std::time_t>(-1))
+        return std::nullopt;
+    const auto wall_seconds =
+        std::chrono::duration_cast<std::chrono::seconds>(wall.time_since_epoch()).count();
+    if (wall_seconds < 0 || wall_seconds > 253402300799LL)
+        return std::nullopt;
+    const long double difference =
+        static_cast<long double>(date) - static_cast<long double>(wall_seconds);
+    if (difference <= 0)
+        return 0;
+    if (difference >= static_cast<long double>(std::numeric_limits<std::uint64_t>::max()))
+        return std::numeric_limits<std::uint64_t>::max();
+    return static_cast<std::uint64_t>(difference);
+}
+
+std::chrono::steady_clock::time_point deadline(std::chrono::steady_clock::time_point now,
+                                               std::uint64_t seconds) {
+    using Clock = std::chrono::steady_clock;
+    const auto current = now.time_since_epoch();
+    const auto remaining = current < Clock::duration::zero() ? Clock::duration::max()
+                                                             : Clock::duration::max() - current;
+    const auto available = std::chrono::duration_cast<std::chrono::seconds>(remaining).count();
+    if (available < 0 || seconds >= static_cast<std::uint64_t>(available))
+        return Clock::time_point::max();
+    return now + std::chrono::seconds(seconds);
+}
+
+} /* namespace */
+
+std::vector<std::string> resolveSearxngEndpoints(std::vector<std::string> endpoints) {
+    if (endpoints.size() > 20)
+        return {};
+    std::vector<std::string> resolved;
+    for (auto &endpoint : endpoints) {
+        if (endpoint.empty())
+            return {};
+        if (std::none_of(resolved.begin(), resolved.end(), [&](const auto &existing) {
+                return originKey(existing) == originKey(endpoint);
+            }))
+            resolved.push_back(std::move(endpoint));
+    }
+    return resolved;
+}
+
+SearxngPool::SearxngPool(HttpTransport &http, std::vector<std::string> endpoints,
+                         SteadyClock steady, WallClock wall, std::chrono::seconds fallback)
+    : http_(http),
+      steady_(steady ? std::move(steady) : SteadyClock(std::chrono::steady_clock::now)),
+      wall_(wall ? std::move(wall) : WallClock(std::chrono::system_clock::now)),
+      fallback_(std::max(fallback, std::chrono::seconds(1))) {
+    for (auto &endpoint : resolveSearxngEndpoints(std::move(endpoints)))
+        states_.push_back({std::move(endpoint)});
+}
+
+SearchResponse SearxngPool::search(const SearchRequest &request,
+                                   const core::CancellationToken *cancel) {
+    if (cancel && cancel->isCancellationRequested()) {
+        SearchResponse result;
+        result.cancelled = true;
+        return result;
+    }
+    if (request.country || (request.time_range && *request.time_range != "day" &&
+                            *request.time_range != "month" && *request.time_range != "year")) {
+        auto result = SearchResponse::failure(SearchFailure::UnsupportedFilter);
+        result.detail = request.country ? "country" : "time_range";
+        return result;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto now = steady_();
+    for (std::size_t offset = 0; offset < states_.size(); ++offset) {
+        const auto index = (next_ + offset) % states_.size();
+        auto &state = states_[index];
+        if (state.disabled || now < state.until)
+            continue;
+        next_ = (index + 1) % states_.size();
+        const auto safe_origin = validEndpoint(state.endpoint)
+                                     ? "https://" + originKey(state.endpoint)
+                                     : std::string("invalid configuration");
+        SearxngSearchEngine engine(http_, {state.endpoint});
+        auto result = engine.search(request, cancel);
+        if (result.cancelled)
+            return result;
+        if (result.error == SearchFailure::None) {
+            result.search_origin = safe_origin;
+            result.http_status = 200;
+            state.failures = 0;
+        } else if (result.error == SearchFailure::ProviderRejected ||
+                   result.error == SearchFailure::InvalidResponse ||
+                   result.error == SearchFailure::NotConfigured) {
+            state.disabled = true;
+            state.last_error = result.error;
+        } else if (result.error == SearchFailure::RateLimited ||
+                   result.error == SearchFailure::ProviderUnavailable ||
+                   result.error == SearchFailure::Timeout ||
+                   result.error == SearchFailure::NetworkError) {
+            state.failures = std::min(state.failures + 1, 7U);
+            const auto base = static_cast<std::uint64_t>(fallback_.count());
+            const auto shift = std::min(state.failures - 1, 6U);
+            const auto local = std::min<std::uint64_t>(3600, base > 3600 ? 3600 : base << shift);
+            const auto server = retrySeconds(result.retry_after, wall_()).value_or(0);
+            const auto delay = std::max(local, server);
+            state.last_error = result.error;
+            state.until = std::max(state.until, deadline(steady_(), delay));
+            result.detail = (result.detail ? *result.detail + "; " : "") + "origin=" + safe_origin +
+                            "; cooldown_seconds=" + std::to_string(delay) +
+                            (server > local ? "; source=server" : "; source=local");
+        }
+        if (result.error != SearchFailure::None) {
+            if (!result.detail)
+                result.detail = "origin=" + safe_origin;
+            else if (result.detail->find("origin=") == std::string::npos)
+                *result.detail += "; origin=" + safe_origin;
+        }
+        return result;
+    }
+    const State *earliest = nullptr;
+    for (const auto &state : states_)
+        if (!state.disabled && (!earliest || state.until < earliest->until))
+            earliest = &state;
+    if (earliest) {
+        auto result = SearchResponse::failure(earliest->last_error);
+        const auto remaining = now.time_since_epoch() < std::chrono::steady_clock::duration::zero()
+                                   ? std::chrono::steady_clock::duration::max()
+                                   : earliest->until - now;
+        const auto seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(remaining).count() +
+            (remaining % std::chrono::seconds(1) != std::chrono::steady_clock::duration::zero());
+        result.detail = "No eligible search origin; cooldown_seconds=" + std::to_string(seconds) +
+                        "; http_attempts=0";
+        return result;
+    }
+    const bool rejected = std::any_of(states_.begin(), states_.end(), [](const auto &state) {
+        return state.last_error == SearchFailure::ProviderRejected ||
+               state.last_error == SearchFailure::InvalidResponse;
+    });
+    auto result = SearchResponse::failure(rejected ? SearchFailure::ProviderRejected
+                                                   : SearchFailure::NotConfigured);
+    result.detail = "No eligible search origin; configuration or access rejected; http_attempts=0";
+    return result;
 }
 
 } /* namespace octopus::tool::web_search */

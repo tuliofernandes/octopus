@@ -75,6 +75,8 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                          const ToolTrace &trace, const GenerationTrace &generation_trace) {
     history_.messages.push_back({llm::Role::User, text});
     bool accepted = false;
+    bool terminal_search_failure = false;
+    std::string terminal_search_message;
     std::size_t rounds = 0;
     SearchBudget search_budget;
     const bool has_search = registry_.find("web.search") != nullptr;
@@ -201,13 +203,55 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
             auto result = skipped ? tool::Result{call.id, tool::Status::Cancelled, std::nullopt,
                                                  tool::Error::common(tool::CommonError::Cancelled)}
                                   : [&]() -> tool::Result {
+                if (terminal_search_failure &&
+                    (call.identity == "web.search" || call.identity == "os.exec"))
+                    return {call.id, tool::Status::Failure, std::nullopt,
+                            tool::Error{"web.search.service_unavailable",
+                                        "Web search unavailable; further search and shell calls "
+                                        "are blocked for this turn",
+                                        std::nullopt}};
                 if (call.identity != "web.search" ||
                     (cancellation && cancellation->isCancellationRequested()))
                     return executor_.execute(call, cancellation, observer);
-                if (auto contained = search_budget.propose(call))
+                if (auto contained = search_budget.propose(call)) {
+                    if (observer) {
+                        try {
+                            const auto *entry = registry_.find(call.identity);
+                            const auto descriptor =
+                                entry && entry->label
+                                    ? entry->label(call.arguments)
+                                    : tool::ActivityDescriptor{"Searching web", ""};
+                            tool::ActivityStart event{call.id, call.identity, descriptor};
+                            observer->started(event);
+                            observer->finished(event, *contained);
+                        } catch (...) {
+                        }
+                    }
                     return *contained;
+                }
                 return executor_.execute(call, cancellation, observer);
             }();
+            if (!skipped && call.identity == "web.search" && result.error) {
+                const auto &code = result.error->code;
+                if (code == "web.search.rate_limited" || code == "web.search.provider_rejected" ||
+                    code == "web.search.provider_unavailable" ||
+                    code == "web.search.not_configured" || code == "web.search.timeout" ||
+                    code == "web.search.network_error" || code == "web.search.invalid_response") {
+                    terminal_search_failure = true;
+                    terminal_search_message =
+                        code == "web.search.rate_limited"
+                            ? "Web search is rate limited or cooling down. "
+                              "Current information could not be verified."
+                        : code == "web.search.provider_rejected"
+                            ? "The web search service rejected the request. "
+                              "Current information could not be verified."
+                        : code == "web.search.not_configured"
+                            ? "Web search is not configured or no approved "
+                              "origin is available."
+                            : "Web search is unavailable. Current information "
+                              "could not be verified.";
+                }
+            }
             if (!skipped) {
                 cancelled = result.status == tool::Status::Cancelled;
                 denied = result.status == tool::Status::Denied;
@@ -244,6 +288,12 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
         }
         if (denied)
             return {TurnStatus::Denied, std::move(completion)};
+        if (terminal_search_failure) {
+            history_.messages.push_back({llm::Role::Assistant, terminal_search_message});
+            return {TurnStatus::Completed,
+                    llm::CompletionResult::success(
+                        {{terminal_search_message}, llm::FinishReason::Stop, 0})};
+        }
     }
 }
 

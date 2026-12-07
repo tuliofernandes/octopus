@@ -219,10 +219,12 @@ runtime backend selector.
 
 ## Web search
 
-Interactive chat includes automatic `web.search` through SearXNG. The only
-built-in endpoint is **https://search.lumy.live/search**, using GET and
-`format=json`. No API key, commercial account, provider selector, dynamic
-instance discovery, automatic retry or fallback is used. Inference remains local;
+Interactive chat includes automatic `web.search` through SearXNG, using GET and
+`format=json`. The legacy default **https://search.lumy.live/search** is not
+currently qualified: live checks on 2026-12-07 found no usable instance among
+25 tested candidates. An operator may configure a pool of independently
+qualified origins. No API key, dynamic discovery, automatic retry or same-request
+fallback is used. Inference remains local;
 queries and filters go to the public instance operator and its upstream engines.
 Public availability, JSON access, supported filters and automation limits depend
 on that operator. Search can be rejected or rate limited; it has no SLA.
@@ -238,8 +240,11 @@ including without a TTY. `os.exec` retains its per-call shell approval. The mode
 is instructed to search for recent/changeable or unsupported specific facts,
 use local tools for machine state, and respect requests not to search. This is
 model guidance, not a guaranteed offline mode. `ask` still has no tools. Qwen
-can omit citations, overstate excerpts or repeat search proposals after a failure
-until the general round limit; evaluation records those limits. Native modules are
+can omit citations or overstate excerpts; evaluation records those limits. After
+terminal web service failure the current turn finishes with a deterministic
+explanation; later web and shell calls in that batch are blocked. This also blocks
+an unrelated shell action proposed after the failure in the same turn; a later
+turn uses normal approval and tool policy. Native modules are
 trusted in-process code, not isolated extensions. Debug records queries/results.
 
 Arguments are provider-neutral: required UTF-8 `query` (1–600 characters, at most
@@ -270,11 +275,33 @@ Output is at most 16 KiB; decompressed HTTP bodies 256 KiB. HTTPS CA/hostname
 verification, 5 s connection/20 s operation deadlines, cooperative cancellation
 and disabled redirects are retained. libcurl is private to the module.
 
-For explicit host maintenance/testing, `OCTOPUS_SEARXNG_URL` can override the
-single endpoint (absolute HTTPS, no credentials/query/fragment, path ending
-`/search`); `OCTOPUS_SEARXNG_CA_BUNDLE` can select a trusted CA bundle. Neither
-comes from model arguments. These settings never select a fallback automatically
-or disable TLS validation. Loopback is only used by controlled test fixtures.
+`OCTOPUS_SEARXNG_URLS` configures up to 20 comma-separated endpoints, overriding
+`OCTOPUS_SEARXNG_URL` (the legacy single endpoint override). Each must be absolute
+HTTPS, without credentials, query or fragment, and end in `/search`. The host
+operator is responsible for qualification and recognizing shared operators or
+quotas; distinct hosts do not prove independent limits. Same-origin aliases share
+one slot. `OCTOPUS_SEARXNG_CA_BUNDLE` selects a trusted CA bundle. These settings
+are host configuration, never model arguments, and never disable TLS validation.
+Loopback is used only for controlled fixtures.
+
+The pool chooses one eligible origin before each independent request and never
+retries that request on another origin. A 429 or transient failure causes a local
+per-origin cooldown. `OCTOPUS_SEARXNG_COOLDOWN_SECONDS` sets the initial local
+fallback (1–3600, default 60); repeated failures increase it up to 3600 seconds.
+A longer valid server `Retry-After` is honored, including HTTP-date, without
+shortening it to that cap. 401, rejection/challenge and invalid JSON suspend an
+origin for the registry lifetime. If none is eligible, no HTTP is sent. State is
+owned by each loaded tool registry and is lost at restart; it is not a server
+quota, durable cache, or shared process-wide rate limiter. Debug tool results show
+selected origin, HTTP status and cooldown source/duration where available.
+
+`src/tool/web/search/engines/searxng/instances.json` is a dated candidate snapshot,
+not a list of approved destinations or a runtime dependency. Refresh it offline
+from the official `https://searx.space/data/instances.json` using
+`scripts/update_searxng_catalog.py --input RAW --output SNAPSHOT --limit 20
+--collected-at UTC_ISO`. Existing dated qualification is retained unless
+`--reset-qualification` is supplied. Never treat the catalog alone as proof of
+JSON access, operator permission or independent quotas.
 
 Offline checks and opt-in probes:
 
@@ -309,7 +336,7 @@ access the public endpoint when invoked. No fetch or article verification exists
 
 The independent `octopus_tool` library discovers version-2 JSON manifests under
 category/name directories and loads adjacent native `tool` modules. Modules use
-ABI v4 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
+ABI v5 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
 earlier ABIs are rejected and all distributed modules must be rebuilt together.
 Modules are trusted code loaded into the Octopus process.
 
