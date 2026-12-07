@@ -236,7 +236,8 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                 if (code == "web.search.rate_limited" || code == "web.search.provider_rejected" ||
                     code == "web.search.provider_unavailable" ||
                     code == "web.search.not_configured" || code == "web.search.timeout" ||
-                    code == "web.search.network_error" || code == "web.search.invalid_response") {
+                    code == "web.search.network_error" || code == "web.search.invalid_response" ||
+                    code == "web.search.response_too_large") {
                     terminal_search_failure = true;
                     terminal_search_message =
                         code == "web.search.rate_limited"

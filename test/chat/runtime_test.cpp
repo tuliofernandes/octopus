@@ -1526,6 +1526,8 @@ TEST_CASE("chat distinguishes web failure status, cooldown, filter and budget", 
                            {"provider_rejected", "HTTP 403; secret=hidden",
                             "provider rejected the request) HTTP 403"},
                            {"unsupported_filter", "time_range", "unsupported filter: time_range"},
+                           {"unsupported_filter", "category,language,country",
+                            "unsupported filter: category,language,country"},
                            {"budget_exhausted", "", "attempt budget exhausted"}}) {
         Compiler compiler;
         Backend backend;
@@ -1557,4 +1559,41 @@ TEST_CASE("chat distinguishes web failure status, cooldown, filter and budget", 
         CHECK(screen.find(test.expected) != std::string::npos);
         CHECK(screen.find("secret=hidden") == std::string::npos);
     }
+}
+
+TEST_CASE("oversized web response terminates the turn without shell substitution", "[web.search]") {
+    struct Parser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"", "web.search", {{"query", "x"}}},
+                      {"", "os.exec", {{"command", "curl example.org"}}}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    Compiler compiler;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int shell = 0;
+    REQUIRE(
+        registry.add({"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
+                     [](const auto &, const auto *) {
+                         return octopus::tool::Outcome::failure(
+                             octopus::tool::DomainError::make("response_too_large", "Unavailable"));
+                     }));
+    REQUIRE(registry.add({"os", "exec", "exec", {{"type", "object"}}, {}, {{"type", "object"}}},
+                         [&](const auto &, const auto *) {
+                             ++shell;
+                             return octopus::tool::Outcome::success(nlohmann::json::object());
+                         }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    REQUIRE(chat.turn("question", nullptr));
+    CHECK(shell == 0);
+    CHECK(compiler.requests.size() == 1);
 }

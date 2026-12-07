@@ -17,8 +17,8 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/web/search/http.hpp
         src/tool/web/search/composition.hpp
         src/tool/web/search/engines/composition.cpp
-        src/tool/web/search/engines/searxng/searxng.hpp
-        src/tool/web/search/engines/searxng/searxng.cpp
+        src/tool/web/search/engines/duckduckgo/duckduckgo.hpp
+        src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
         src/tool/web/search/transport/curl.hpp
         src/tool/web/search/transport/curl.cpp
         src/tool/web/search/main.cpp
@@ -125,6 +125,7 @@ find_package(nlohmann_json REQUIRED CONFIG)
 find_package(nlohmann_json_schema_validator REQUIRED CONFIG)
 find_package(Threads REQUIRED)
 find_package(CURL REQUIRED CONFIG)
+find_package(libxml2 REQUIRED CONFIG)
 include(FetchContent)
 FetchContent_Declare(
         llama
@@ -161,11 +162,10 @@ octopus_add_tool(octopus_tool_os_exec CATEGORY os NAME exec
 octopus_add_tool(octopus_tool_web_search CATEGORY web NAME search
         SOURCES src/tool/web/search/main.cpp src/tool/web/search/search.cpp
                 src/tool/web/search/engines/composition.cpp
-                src/tool/web/search/engines/searxng/searxng.cpp
+                src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
                 src/tool/web/search/transport/curl.cpp
-        CONFORMANCE tests/tools/web/search/search_test.cpp
-        RESOURCES src/tool/web/search/engines/searxng/instances.json)
-target_link_libraries(octopus_tool_web_search PRIVATE CURL::libcurl)
+        CONFORMANCE tests/tools/web/search/search_test.cpp)
+target_link_libraries(octopus_tool_web_search PRIVATE CURL::libcurl LibXml2::LibXml2)
 get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 
 add_library(octopus_llm STATIC

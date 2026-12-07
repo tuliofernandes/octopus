@@ -4,6 +4,7 @@ md4c/0.5.2
 nlohmann_json/3.11.3
 json-schema-validator/2.4.0
 libcurl/8.23.0
+libxml2/2.15.4
 
 [options]
 md4c/*:md2html=False
@@ -11,6 +12,12 @@ libcurl/*:with_ssl=openssl
 libcurl/*:with_threaded_resolver=True
 libcurl/*:with_ca_fallback=True
 libcurl/*:with_verbose_debug=False
+libxml2/*:iconv=False
+libxml2/*:icu=False
+libxml2/*:programs=False
+libxml2/*:zlib=False
+libxml2/*:shared=False
+libxml2/*:fPIC=True
 
 [generators]
 CMakeDeps

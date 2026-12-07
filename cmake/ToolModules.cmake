@@ -1,7 +1,7 @@
 include_guard(GLOBAL)
 
 function(octopus_add_tool target)
-    cmake_parse_arguments(TOOL "" "CATEGORY;NAME" "SOURCES;CONFORMANCE;RESOURCES" ${ARGN})
+    cmake_parse_arguments(TOOL "" "CATEGORY;NAME" "SOURCES;CONFORMANCE" ${ARGN})
     if(TOOL_UNPARSED_ARGUMENTS OR NOT TOOL_CATEGORY MATCHES "^[a-z][a-z0-9_]*$" OR
             NOT TOOL_NAME MATCHES "^[a-z][a-z0-9_]*$" OR NOT TOOL_SOURCES)
         message(FATAL_ERROR "Invalid tool registration: ${target}")
@@ -33,18 +33,6 @@ function(octopus_add_tool target)
     configure_file("${manifest}" "${CMAKE_BINARY_DIR}/share/octopus/tools/${resource}/manifest.json" COPYONLY)
     install(FILES "${manifest}" DESTINATION "share/octopus/tools/${resource}")
     install(TARGETS ${target} LIBRARY DESTINATION "share/octopus/tools/${resource}")
-    foreach(extra IN LISTS TOOL_RESOURCES)
-        get_filename_component(extra_name "${extra}" NAME)
-        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${extra}" OR
-                IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${extra}" OR
-                extra_name STREQUAL "manifest.json")
-            message(FATAL_ERROR "Invalid tool resource: ${extra}")
-        endif()
-        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${extra}"
-            "${CMAKE_BINARY_DIR}/share/octopus/tools/${resource}/${extra_name}" COPYONLY)
-        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${extra}"
-            DESTINATION "share/octopus/tools/${resource}")
-    endforeach()
     set_property(GLOBAL APPEND PROPERTY OCTOPUS_TOOL_TARGETS ${target})
     set_property(GLOBAL APPEND PROPERTY OCTOPUS_TOOL_IDENTITIES "${TOOL_CATEGORY}.${TOOL_NAME}")
     foreach(source IN LISTS TOOL_CONFORMANCE)

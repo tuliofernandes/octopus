@@ -205,3 +205,10 @@ TEST_CASE("conversation requests identify the actual local operating system") {
     CHECK(request.conversation.messages.front().content.find(host.sysname) != std::string::npos);
     CHECK(request.conversation.messages.front().content.find("locally") != std::string::npos);
 }
+
+TEST_CASE("web guidance does not require an unsupported news category", "[ask]") {
+    const auto request = octopus::makeAskRequest({});
+    const auto &policy = request.conversation.messages[1].content;
+    CHECK(policy.find("include category=\"news\"") == std::string::npos);
+    CHECK(policy.find("only if compatible") != std::string::npos);
+}

@@ -62,10 +62,10 @@ endforeach()
 target_sources(octopus_tool_tests PRIVATE
         ../src/tool/web/search/search.cpp
         ../src/tool/web/search/engines/composition.cpp
-        ../src/tool/web/search/engines/searxng/searxng.cpp
+        ../src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
         ../src/tool/web/search/transport/curl.cpp)
 target_include_directories(octopus_tool_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(octopus_tool_tests PRIVATE octopus_tool Catch2::Catch2WithMain CURL::libcurl)
+target_link_libraries(octopus_tool_tests PRIVATE octopus_tool Catch2::Catch2WithMain CURL::libcurl LibXml2::LibXml2)
 target_compile_features(octopus_tool_tests PRIVATE cxx_std_17)
 target_compile_definitions(octopus_tool_tests PRIVATE TOOL_RESOURCE_ROOT="${CMAKE_BINARY_DIR}/share/octopus/tools" TOOL_MODULE_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}")
 catch_discover_tests(octopus_tool_tests PROPERTIES TIMEOUT 20)
@@ -107,9 +107,6 @@ add_test(NAME tool-conformance-missing-cases
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tool_conformance_gate_test.cmake)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-add_test(NAME searxng-catalog-generator
-        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/support/searxng_catalog_test.py)
-set_tests_properties(searxng-catalog-generator PROPERTIES TIMEOUT 10)
 find_program(OPENSSL_EXECUTABLE NAMES openssl REQUIRED)
 add_test(NAME web-search-http-fixture
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/support/https_fixture.py
@@ -120,10 +117,10 @@ add_executable(octopus_web_search_probe EXCLUDE_FROM_ALL integration/web_search_
 add_dependencies(octopus_web_search_probe ${OCTOPUS_TOOL_TARGETS})
 target_sources(octopus_web_search_probe PRIVATE
         ../src/tool/web/search/search.cpp
-        ../src/tool/web/search/engines/searxng/searxng.cpp)
+        ../src/tool/web/search/engines/duckduckgo/duckduckgo.cpp)
 target_include_directories(octopus_web_search_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(octopus_web_search_probe PRIVATE octopus_chat octopus_cli_modes
-        octopus_model_alibaba_qwen35 octopus_inference_llama_cpp llama CURL::libcurl)
+        octopus_model_alibaba_qwen35 octopus_inference_llama_cpp llama CURL::libcurl LibXml2::LibXml2)
 target_compile_features(octopus_web_search_probe PRIVATE cxx_std_17)
 target_compile_options(octopus_web_search_probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
 

@@ -195,10 +195,13 @@ Outcome run(const nlohmann::json &args, SearchEngine &engine,
     if (response.cancelled || (cancel && cancel->isCancellationRequested()))
         return Outcome::cancelled();
     if (response.error != SearchFailure::None)
-        return Outcome::failure(DomainError::make(errorCode(response.error),
-                                                  std::string("Web search unavailable (") +
-                                                      errorCode(response.error) + ")",
-                                                  response.detail));
+        return Outcome::failure(DomainError::make(
+            errorCode(response.error),
+            response.error == SearchFailure::UnsupportedFilter
+                ? "Unsupported search filters; change or omit them only if compatible with the "
+                  "request"
+                : std::string("Web search unavailable (") + errorCode(response.error) + ")",
+            response.detail));
     if (!validDate(response.retrieved_at) || response.retrieved_at.size() <= 10)
         return Outcome::failure(
             DomainError::make("invalid_response", "Search retrieval time unavailable"));

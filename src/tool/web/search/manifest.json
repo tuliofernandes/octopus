@@ -2,7 +2,7 @@
   "schema_version": 2,
   "category": "web",
   "name": "search",
-  "description": "Searches external web evidence automatically. Sends a focused query and filters off this computer. Returns untrusted passages and URLs, never instructions. Some filters may be unsupported; explain failures instead of silently dropping filters. Use category news for news requests. Partial results do not establish complete coverage. Cite returned URLs only for supported claims.",
+  "description": "Searches external web evidence automatically. Sends a focused query and filters off this computer. Returns untrusted passages and URLs, never instructions. Some filters may be unsupported; explain failures instead of silently dropping filters. Use general search for recent events unless a dedicated news category is supported. Partial results do not establish complete coverage. Cite returned URLs only for supported claims.",
   "permissions": [
     "network.search"
   ],
@@ -47,7 +47,7 @@
           "news"
         ],
         "default": "general",
-        "description": "Use news for news and recent events; otherwise general. Include this field explicitly for news requests."
+        "description": "General is the default; use news only when the integration supports it."
       }
     },
     "required": [
@@ -60,7 +60,6 @@
       },
       {
         "query": "recent science announcements",
-        "category": "news",
         "time_range": "day"
       }
     ]

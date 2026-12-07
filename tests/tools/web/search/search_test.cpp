@@ -1,5 +1,5 @@
 #include "../../../../src/tool/web/search/composition.hpp"
-#include "../../../../src/tool/web/search/engines/searxng/searxng.hpp"
+#include "../../../../src/tool/web/search/engines/duckduckgo/duckduckgo.hpp"
 #include "../../../../src/tool/web/search/search.hpp"
 #include "../../../../src/tool/web/search/transport/curl.hpp"
 #include "tool/support/conformance.hpp"
@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <stdexcept>
+#include <unistd.h>
 
 using namespace octopus::tool;
 using namespace octopus::tool::web_search;
@@ -18,11 +18,7 @@ namespace {
 struct Http : HttpTransport {
     int calls = 0;
     HttpRequest request;
-    HttpResponse response{
-        200,
-        R"({"results":[{"title":"Python &amp; <b>facts</b>","url":"https://python.org/","content":"Python <b>programming</b> &amp; &#x3bb;","publishedDate":"2026-12-06T12:00:00+02:00"},{"title":"Duplicate","url":"https://python.org/","content":"ignored"},{"title":"No passage","url":"https://example.org/","publishedDate":"33 minutes ago"}],"unresponsive_engines":[["upstream","CAPTCHA"]]})",
-        {},
-        false};
+    HttpResponse response;
 
     HttpResponse get(const HttpRequest &value, const octopus::core::CancellationToken *) override {
         ++calls;
@@ -31,7 +27,6 @@ struct Http : HttpTransport {
     }
 };
 
-const SearxngConfig config{"https://search.lumy.live/search"};
 const auto clock_fixture = [] { return "2026-12-06T12:00:00Z"; };
 
 HttpRequest fixtureRequest(std::string url) {
@@ -41,111 +36,9 @@ HttpRequest fixtureRequest(std::string url) {
              {"Accept-Language", "en"},
              {"User-Agent", "Octopus/1.0"}}};
 }
-} // namespace
+} /* namespace */
 
-TEST_CASE("SearXNG uses unauthenticated GET and maps partial evidence without invented dates",
-          "[web.search]") {
-    Http http;
-    SearxngSearchEngine engine(http, config, clock_fixture);
-    auto request = normalize({{"query", "C++ & ciência=100%"},
-                              {"max_results", 3},
-                              {"category", "news"},
-                              {"language", "en"},
-                              {"time_range", "day"}});
-    const auto result = engine.search(request, nullptr);
-    REQUIRE(result.error == SearchFailure::None);
-    CHECK(result.provider == "searxng");
-    CHECK(result.recency_basis == RecencyBasis::Upstream);
-    CHECK(result.partial);
-    CHECK(result.retrieved_at == "2026-12-06T12:00:00Z");
-    REQUIRE(result.results.size() == 2);
-    CHECK(result.results[0].title == "Python & facts");
-    CHECK(result.results[0].snippets == std::vector<std::string>{"Python programming & λ"});
-    CHECK(result.results[0].published_at == "2026-12-06T12:00:00+02:00");
-    CHECK_FALSE(result.results[0].updated_at);
-    CHECK(result.results[1].snippets.empty());
-    CHECK_FALSE(result.results[1].published_at);
-    CHECK(http.request.url == config.endpoint);
-    CHECK(http.request.query ==
-          std::vector<std::pair<std::string, std::string>>{{"q", "C++ & ciência=100%"},
-                                                           {"format", "json"},
-                                                           {"categories", "news"},
-                                                           {"language", "en"},
-                                                           {"pageno", "1"},
-                                                           {"time_range", "day"}});
-    CHECK(http.request.headers == fixtureRequest("").headers);
-}
-
-TEST_CASE("SearXNG unsupported filters and invalid host configuration never reach transport",
-          "[web.search]") {
-    Http http;
-    SearxngSearchEngine engine(http, config, clock_fixture);
-    for (const auto &args : std::vector<nlohmann::json>{{{"query", "x"}, {"country", "US"}},
-                                                        {{"query", "x"}, {"time_range", "hour"}},
-                                                        {{"query", "x"}, {"time_range", "week"}}}) {
-        const auto result = engine.search(normalize(args), nullptr);
-        CHECK(result.error == SearchFailure::UnsupportedFilter);
-        REQUIRE(result.detail);
-        CHECK((*result.detail == "country" || *result.detail == "time_range"));
-    }
-    for (const auto &url : {"http://example.org/search", "https://user:pass@example.org/search",
-                            "https://example.org/search?x=1", "https://example.org/search#x",
-                            "https://example.org/", "https://example.org/search\n"}) {
-        SearxngSearchEngine invalid(http, {url}, clock_fixture);
-        CHECK(invalid.search(normalize({{"query", "x"}}), nullptr).error ==
-              SearchFailure::NotConfigured);
-    }
-    CHECK(http.calls == 0);
-}
-
-TEST_CASE("SearXNG distinguishes rejection HTML malformed data and missing upstreams",
-          "[web.search]") {
-    Http http;
-    SearxngSearchEngine engine(http, config, clock_fixture);
-    for (const auto &[status, error] :
-         std::vector<std::pair<long, SearchFailure>>{{401, SearchFailure::NotConfigured},
-                                                     {403, SearchFailure::ProviderRejected},
-                                                     {429, SearchFailure::RateLimited},
-                                                     {503, SearchFailure::ProviderUnavailable},
-                                                     {302, SearchFailure::ProviderRejected}}) {
-        http.response = {status, "raw server diagnostic", {}, false};
-        CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error == error);
-    }
-    for (const auto &body :
-         {"<html>CAPTCHA</html>", "{}", R"({"results":[{"title":"x","url":"file:///tmp/x"}]})",
-          R"({"results":[{"url":"https://example.org/"}]})",
-          R"({"results":[{"title":"","url":"https://example.org/"}]})",
-          R"({"results":[],"unresponsive_engines":"bad"})"}) {
-        http.response = {200, body, {}, false};
-        CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error ==
-              SearchFailure::InvalidResponse);
-    }
-    http.response = {
-        200, R"({"results":[],"unresponsive_engines":[["upstream","timeout"]]})", {}, false};
-    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error ==
-          SearchFailure::ProviderUnavailable);
-    http.response = {200, R"({"results":[],"unresponsive_engines":[]})", {}, false};
-    auto empty = engine.search(normalize({{"query", "x"}}), nullptr);
-    CHECK(empty.error == SearchFailure::None);
-    CHECK(empty.results.empty());
-    CHECK_FALSE(empty.partial);
-    CHECK(empty.recency_basis == RecencyBasis::None);
-    CHECK(http.request.query ==
-          std::vector<std::pair<std::string, std::string>>{{"q", "x"},
-                                                           {"format", "json"},
-                                                           {"categories", "general"},
-                                                           {"language", "all"},
-                                                           {"pageno", "1"}});
-    http.response = {0, {}, "timeout", false};
-    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error == SearchFailure::Timeout);
-    http.response = {0, {}, "response_too_large", false};
-    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error ==
-          SearchFailure::ResponseTooLarge);
-    http.response.cancelled = true;
-    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).cancelled);
-}
-
-TEST_CASE("web search native module conforms offline with unsupported filter",
+TEST_CASE("native web search conforms offline with unsupported filter",
           "[tool-conformance][web.search]") {
     octopus::test::checkConformance(
         TOOL_RESOURCE_ROOT, "web.search",
@@ -176,7 +69,7 @@ TEST_CASE("HTTPS GET transport bounds decoded data and preserves query encoding"
     CHECK(ok.error.empty());
     CHECK(ok.status == 200);
     CHECK(ok.body == R"({"ok":true})");
-    request = fixtureRequest(std::string(url) + "/search");
+    request = fixtureRequest(std::string(url) + "/echo");
     request.query = {{"q", "C++ & ciência=100%"}, {"format", "json"}};
     const auto encoded = http.get(request, nullptr);
     REQUIRE(encoded.status == 200);
@@ -214,285 +107,282 @@ TEST_CASE("HTTPS GET transport bounds decoded data and preserves query encoding"
     CHECK(http.get(fixtureRequest("http://127.0.0.1/"), nullptr).error == "network_error");
 }
 
-TEST_CASE("native web search returns fixture evidence through Registry Executor",
-          "[web.search.http]") {
-    if (!std::getenv("OCTOPUS_TEST_HTTPS_CA"))
+TEST_CASE("DuckDuckGo Lite maps HTML results and rejects unsupported filters before HTTP",
+          "[web.search.lite]") {
+    Http http;
+    http.response = {
+        200,
+        R"(<html><body><table><tr><td><a class='result-link' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa&amp;rut=redacted'>A &amp; B</a></td></tr><tr><td class='result-snippet'>Texto <b>útil</b>.</td></tr></table></body></html>)",
+        {},
+        false};
+    DuckDuckGoLite engine(http, [] { return "2026-12-07T21:00:00Z"; });
+    auto result = engine.search(normalize({{"query", "notícias"}}), nullptr);
+    REQUIRE(result.error == SearchFailure::None);
+    REQUIRE(result.results.size() == 1);
+    CHECK(result.results[0].title == "A & B");
+    CHECK(result.results[0].url == "https://example.org/a");
+    CHECK(result.results[0].snippets == std::vector<std::string>{"Texto útil."});
+    CHECK_FALSE(result.results[0].published_at);
+    CHECK(http.calls == 1);
+    for (const auto &args : std::vector<nlohmann::json>{{{"query", "x"}, {"category", "news"}},
+                                                        {{"query", "x"}, {"language", "pt"}},
+                                                        {{"query", "x"}, {"country", "BR"}},
+                                                        {{"query", "x"}, {"time_range", "hour"}}}) {
+        CHECK(engine.search(normalize(args), nullptr).error == SearchFailure::UnsupportedFilter);
+        CHECK(http.calls == 1);
+    }
+}
+
+TEST_CASE("Lite distinguishes empty, unknown, challenge and untrusted destinations",
+          "[web.search.lite]") {
+    const std::vector<std::pair<std::string, SearchFailure>> cases = {
+        {"<html><div class='no-results__message'>No results found for x</div></html>",
+         SearchFailure::None},
+        {"<html><p>No matching layout</p></html>", SearchFailure::InvalidResponse},
+        {"<html><form id='challenge-form' action='/anomaly.js'></form></html>",
+         SearchFailure::ProviderRejected},
+        {"<html><a class='result-link' href='javascript:alert(1)'>Bad</a></html>",
+         SearchFailure::InvalidResponse},
+        {"<html><a class='result-link' href='https://user:secret@example.org/'>Bad</a></html>",
+         SearchFailure::InvalidResponse},
+        {"<html><div class='no-results__message'>Unexpected message</div></html>",
+         SearchFailure::InvalidResponse}};
+    for (const auto &[body, expected] : cases) {
+        Http http;
+        http.response = {200, body, {}, false};
+        DuckDuckGoLite engine(http, clock_fixture);
+        CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error == expected);
+    }
+    Http http;
+    http.response = {202, "<form id='challenge-form'></form>", {}, false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error ==
+          SearchFailure::ProviderRejected);
+}
+
+TEST_CASE("Lite maps weak time filters and reports every unsupported field at once",
+          "[web.search.lite]") {
+    Http http;
+    http.response = {
+        200, "<div class='no-results__message'>No results found for x</div>", {}, false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    auto bad = engine.search(normalize({{"query", "x"},
+                                        {"category", "news"},
+                                        {"language", "pt"},
+                                        {"country", "BR"},
+                                        {"time_range", "hour"}}),
+                             nullptr);
+    CHECK(bad.error == SearchFailure::UnsupportedFilter);
+    REQUIRE(bad.detail);
+    CHECK(*bad.detail == "category,language,country,time_range");
+    CHECK(http.calls == 0);
+    const auto good =
+        engine.search(normalize({{"query", "notícias"}, {"time_range", "week"}}), nullptr);
+    CHECK(good.error == SearchFailure::None);
+    CHECK(good.recency_basis == RecencyBasis::Upstream);
+    CHECK(http.request.query ==
+          std::vector<std::pair<std::string, std::string>>{{"q", "notícias"}, {"df", "w"}});
+}
+
+TEST_CASE("Lite bounds results and keeps distinct text without fabricated dates",
+          "[web.search.lite]") {
+    Http http;
+    http.response = {200,
+                     R"(<table>
+      <tr><td><a class='result-link' href='https://example.org/a'>A</a></td></tr>
+      <tr><td class='result-snippet'>First &amp; <b>second</b></td></tr>
+      <tr><td><a class='result-link' href='https://example.org/a'>Duplicate</a></td></tr>
+      <tr><td class='result-snippet'>Duplicate snippet</td></tr>
+      <tr class='result--ad'><td><a class='result-link' href='https://ads.example/'>Ad</a></td></tr>
+      <tr><td><a class='result-link' href='https://example.org/b'>B</a></td></tr>
+      <tr><td><a class='result-link' href='https://example.org/c'>C</a></td></tr>
+    </table>)",
+                     {},
+                     false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    const auto result = engine.search(normalize({{"query", "x"}, {"max_results", 2}}), nullptr);
+    REQUIRE(result.error == SearchFailure::None);
+    REQUIRE(result.results.size() == 2);
+    CHECK(result.truncated);
+    CHECK(result.results[0].snippets == std::vector<std::string>{"First & second"});
+    CHECK(result.results[1].url == "https://example.org/b");
+    CHECK(result.results[1].snippets.empty());
+    CHECK_FALSE(result.results[0].published_at);
+    CHECK_FALSE(result.results[0].updated_at);
+}
+
+TEST_CASE("Lite respects Retry-After and no extra HTTP before deadline", "[web.search.lite]") {
+    Http http;
+    auto steady = std::chrono::steady_clock::time_point{};
+    auto wall = std::chrono::system_clock::time_point{};
+    DuckDuckGoLite engine(http, clock_fixture, [&] { return steady; }, [&] { return wall; });
+    http.response = {429, "", "", false};
+    http.response.retry_after = "120";
+    CHECK(engine.search(normalize({{"query", "a"}}), nullptr).error == SearchFailure::RateLimited);
+    steady += std::chrono::seconds(119);
+    CHECK(engine.search(normalize({{"query", "b"}}), nullptr).error == SearchFailure::RateLimited);
+    CHECK(http.calls == 1);
+    steady += std::chrono::seconds(1);
+    http.response = {200, "<div class='no-results__message'>No results found for x</div>", "",
+                     false};
+    CHECK(engine.search(normalize({{"query", "c"}}), nullptr).error == SearchFailure::None);
+    CHECK(http.calls == 2);
+}
+
+TEST_CASE("composition selects the built-in search integration", "[web.search.lite]") {
+    auto dependencies = composeSearch();
+    CHECK(dynamic_cast<DuckDuckGoLite *>(dependencies.engine.get()) != nullptr);
+}
+
+TEST_CASE("Lite marks later pages and excludes embedded script text", "[web.search.lite]") {
+    Http http;
+    http.response = {200,
+                     R"(<html><body><form class='next_form'></form><table>
+      <tr><td><a class='result-link' href='https://example.org/a'>Title<script>hidden title</script></a></td></tr>
+      <tr><td class='result-snippet'>Useful<style>hidden style</style> text</td></tr>
+      </table></body></html>)",
+                     {},
+                     false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
+    REQUIRE(result.error == SearchFailure::None);
+    REQUIRE(result.results.size() == 1);
+    CHECK(result.truncated);
+    CHECK(result.results[0].title == "Title");
+    CHECK(result.results[0].snippets == std::vector<std::string>{"Useful text"});
+    CHECK(http.calls == 1);
+}
+
+TEST_CASE("Lite does not attach discarded result snippets to prior sources", "[web.search.lite]") {
+    Http http;
+    http.response = {200,
+                     R"(<table>
+      <tr><td><a class='result-link' href='https://example.org/a'>A</a></td></tr>
+      <tr><td><a class='result-link' href='javascript:alert(1)'>Unsafe</a></td></tr>
+      <tr><td class='result-snippet'>Wrong unsafe snippet</td></tr>
+      <tr><td><span class='badge--ad'>Ad</span><a class='result-link' href='https://ads.example/'>Ad</a></td></tr>
+      <tr><td class='result-snippet'>Wrong ad snippet</td></tr>
+      <tr><td><a class='result-link' href='https://example.org/b'>B</a></td></tr>
+      <tr><td class='result-snippet'>Correct B snippet</td></tr>
+      </table>)",
+                     {},
+                     false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
+    REQUIRE(result.error == SearchFailure::None);
+    REQUIRE(result.results.size() == 2);
+    CHECK(result.results[0].snippets.empty());
+    CHECK(result.results[1].snippets == std::vector<std::string>{"Correct B snippet"});
+    CHECK(result.truncated);
+}
+
+TEST_CASE("Lite handles cancellation, service retry dates and challenge suspension",
+          "[web.search.lite]") {
+    struct Cancel : octopus::core::CancellationToken {
+        bool isCancellationRequested() const noexcept override { return true; }
+    } cancel;
+
+    Http http;
+    auto steady = std::chrono::steady_clock::time_point{};
+    auto wall = std::chrono::system_clock::time_point{};
+    DuckDuckGoLite engine(http, clock_fixture, [&] { return steady; }, [&] { return wall; });
+    CHECK(engine.search(normalize({{"query", "a"}}), &cancel).cancelled);
+    CHECK(http.calls == 0);
+    http.response = {503, "", "", false};
+    http.response.retry_after = "Thu, 01 Jan 1970 00:03:00 GMT";
+    CHECK(engine.search(normalize({{"query", "a"}}), nullptr).error ==
+          SearchFailure::ProviderUnavailable);
+    steady += std::chrono::seconds(179);
+    CHECK(engine.search(normalize({{"query", "b"}}), nullptr).error ==
+          SearchFailure::ProviderUnavailable);
+    CHECK(http.calls == 1);
+    steady += std::chrono::seconds(1);
+    http.response = {200, "<form id='challenge-form'></form>", "", false};
+    CHECK(engine.search(normalize({{"query", "c"}}), nullptr).error ==
+          SearchFailure::ProviderRejected);
+    CHECK(engine.search(normalize({{"query", "d"}}), nullptr).error ==
+          SearchFailure::ProviderRejected);
+    CHECK(http.calls == 2);
+}
+
+TEST_CASE("Lite suspends oversized response without further HTTP", "[web.search.lite]") {
+    Http http;
+    http.response = {200, std::string(256 * 1024 + 1, 'x'), {}, false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error ==
+          SearchFailure::ResponseTooLarge);
+    CHECK(engine.search(normalize({{"query", "again"}}), nullptr).error ==
+          SearchFailure::ProviderRejected);
+    CHECK(http.calls == 1);
+}
+
+TEST_CASE("Lite parses minimized sanitized captured result markup", "[web.search.lite]") {
+    const auto path =
+        std::filesystem::path(__FILE__).parent_path() / "fixtures" / "duckduckgo-lite.html";
+    std::ifstream input(path);
+    REQUIRE(input);
+    Http http;
+    http.response = {200, std::string(std::istreambuf_iterator<char>(input), {}), {}, false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
+    REQUIRE(result.error == SearchFailure::None);
+    REQUIRE(result.results.size() == 2);
+    CHECK(result.results[0].url == "https://curl.se/libcurl/c/");
+    CHECK(result.results[1].url == "https://curl.se/libcurl/c/libcurl.html");
+    CHECK(result.results[0].snippets.size() == 1);
+    CHECK(result.truncated);
+}
+
+TEST_CASE("Lite adapter parses a local HTTPS transport fixture", "[web.search.http]") {
+    const auto *url = std::getenv("OCTOPUS_TEST_HTTPS_URL");
+    const auto *ca = std::getenv("OCTOPUS_TEST_HTTPS_CA");
+    if (!url || !ca)
         SKIP("Run web-search-http-fixture CTest");
-    Registry registry;
-    loadTools(registry, TOOL_RESOURCE_ROOT);
-    AllowAllSecurityPolicy policy;
-    Executor executor(registry, policy);
-    const auto result =
-        executor.execute({"native-fixture",
-                          "web.search",
-                          {{"query", "fixture"}, {"category", "news"}, {"time_range", "day"}}});
-    REQUIRE(result.status == Status::Success);
-    CHECK(result.call_id == "native-fixture");
-    CHECK(result.output->at("provider") == "searxng");
-    CHECK(result.output->at("recency_basis") == "upstream");
-    CHECK(result.output->at("results")[0]["snippets"][0] == "Fixture search evidence 731.");
-    CHECK_FALSE(result.output->at("partial").get<bool>());
-}
 
-TEST_CASE("SearXNG parses recorded Lumy fixtures without fabricating dates", "[web.search]") {
-    Http http;
-    SearxngSearchEngine engine(http, config, clock_fixture);
-    for (const auto &name : {"lumy-general.json", "lumy-news.json"}) {
-        const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures" / name;
-        std::ifstream input(path);
-        REQUIRE(input);
-        http.response = {200, std::string(std::istreambuf_iterator<char>(input), {}), {}, false};
-        const auto result =
-            engine.search(normalize({{"query", "fixture"}, {"time_range", "day"}}), nullptr);
-        REQUIRE(result.error == SearchFailure::None);
-        REQUIRE(result.results.size() == 2);
-        CHECK(result.partial);
-        CHECK(result.recency_basis == RecencyBasis::Upstream);
-        for (const auto &source : result.results) {
-            CHECK_FALSE(source.published_at);
-            CHECK_FALSE(source.updated_at);
-            CHECK_FALSE(source.snippets.empty());
+    struct FixtureTransport : HttpTransport {
+        CurlHttpTransport http;
+        std::string url;
+
+        FixtureTransport(std::string root, std::string ca_file)
+            : http(HttpOptions{std::move(ca_file)}), url(std::move(root) + "/lite/") {}
+
+        HttpResponse get(const HttpRequest &request,
+                         const octopus::core::CancellationToken *cancel) override {
+            auto local = request;
+            local.url = url;
+            return http.get(local, cancel);
         }
-    }
-    for (const auto &date : {"2026-12-06", "2026-12-06T04:00:00Z", "2026-12-06T04:00:00+02:00",
-                             "2026-12-06T04:00:00", "2026-02-30", "33 minutes ago"}) {
-        http.response.body =
-            nlohmann::json{
-                {"results",
-                 {{{"title", "t"}, {"url", "https://example.org"}, {"publishedDate", date}}}}}
-                .dump();
-        const auto result = engine.search(normalize({{"query", "fixture"}}), nullptr);
-        REQUIRE(result.error == SearchFailure::None);
-        CHECK(result.results[0].published_at.has_value() == validDate(date));
-    }
-}
+    } transport(url, ca);
 
-TEST_CASE("SearXNG validates upstream failure pairs and sanitizes access diagnostics",
-          "[web.search]") {
-    Http http;
-    SearxngSearchEngine engine(http, config, clock_fixture);
-    http.response = {403, "raw body must not escape", {}, false};
-    auto rejected = engine.search(normalize({{"query", "fixture"}}), nullptr);
-    REQUIRE(rejected.error == SearchFailure::ProviderRejected);
-    CHECK(rejected.detail == "HTTP 403: instance access or JSON configuration rejected");
-    http.response = {200, R"({"results":[],"unresponsive_engines":["bad"]})", {}, false};
-    CHECK(engine.search(normalize({{"query", "fixture"}}), nullptr).error ==
-          SearchFailure::InvalidResponse);
-}
-
-TEST_CASE("SearXNG limits unique sources locally and sanitizes transport exceptions",
-          "[web.search]") {
-    Http http;
-    SearxngSearchEngine engine(http, config, clock_fixture);
-    const auto response =
-        engine.search(normalize({{"query", "fixture"}, {"max_results", 1}}), nullptr);
-    REQUIRE(response.error == SearchFailure::None);
-    CHECK(response.results.size() == 1);
-    CHECK(response.truncated);
-
-    struct Throwing : HttpTransport {
-        HttpResponse get(const HttpRequest &, const octopus::core::CancellationToken *) override {
-            throw std::runtime_error("raw untrusted diagnostics");
-        }
-    } throwing;
-
-    SearxngSearchEngine guarded(throwing, config, clock_fixture);
-    CHECK(guarded.search(normalize({{"query", "fixture"}}), nullptr).error ==
-          SearchFailure::NetworkError);
-}
-
-TEST_CASE("SearXNG does not accept unbounded timestamp precision", "[web.search]") {
-    Http http;
-    http.response.body =
-        nlohmann::json{
-            {"results",
-             {{{"title", "Fixture"},
-               {"url", "https://example.org"},
-               {"publishedDate", "2026-12-06T04:00:00." + std::string(100, '1') + "Z"}}}}}
-            .dump();
-    SearxngSearchEngine engine(http, config, clock_fixture);
+    DuckDuckGoLite engine(transport, clock_fixture);
     const auto response = engine.search(normalize({{"query", "fixture"}}), nullptr);
     REQUIRE(response.error == SearchFailure::None);
-    CHECK_FALSE(response.results[0].published_at);
+    REQUIRE(response.results.size() == 1);
+    CHECK(response.results[0].url == "https://fixture.invalid/evidence");
+    CHECK(response.results[0].snippets.size() == 1);
 }
 
-TEST_CASE("SearXNG reports sanitized HTTP status without response bodies", "[web.search]") {
+TEST_CASE("Lite HTML never expands an external file entity", "[web.search.lite]") {
+    char path[] = "/tmp/octopus-lite-entity-XXXXXX";
+    const int descriptor = mkstemp(path);
+    REQUIRE(descriptor >= 0);
+    const std::string marker = "OCTOPUS_PRIVATE_ENTITY_MARKER";
+    REQUIRE(write(descriptor, marker.data(), marker.size()) == static_cast<ssize_t>(marker.size()));
+    close(descriptor);
     Http http;
-    SearxngSearchEngine engine(http, config, clock_fixture);
-    for (const long status : {302L, 401L, 403L, 429L, 503L}) {
-        http.response = {status, "sensitive upstream body", {}, false};
-        const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
-        REQUIRE(result.detail);
-        CHECK(result.detail->find("HTTP " + std::to_string(status)) != std::string::npos);
-        CHECK(result.detail->find("sensitive") == std::string::npos);
+    http.response = {
+        200,
+        "<!DOCTYPE html [<!ENTITY xxe SYSTEM 'file://" + std::string(path) +
+            "'>]><html><a class='result-link' href='https://example.org/a'>&xxe;</a></html>",
+        {},
+        false};
+    DuckDuckGoLite engine(http, clock_fixture);
+    const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
+    std::remove(path);
+    CHECK((result.error == SearchFailure::InvalidResponse || !result.results.empty()));
+    for (const auto &source : result.results) {
+        CHECK(source.title.find(marker) == std::string::npos);
+        for (const auto &snippet : source.snippets)
+            CHECK(snippet.find(marker) == std::string::npos);
     }
-}
-
-TEST_CASE("SearXNG pool respects cooldown without retrying an operation", "[web.search.pool]") {
-    Http http;
-    auto now = std::chrono::steady_clock::time_point{};
-    auto wall = std::chrono::system_clock::time_point{};
-    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
-    http.response = {429, "", "", false};
-    http.response.retry_after = "120";
-    CHECK(pool.search(normalize({{"query", "first"}}), nullptr).error ==
-          SearchFailure::RateLimited);
-    CHECK(http.calls == 1);
-    now += std::chrono::seconds(119);
-    CHECK(pool.search(normalize({{"query", "another"}}), nullptr).error ==
-          SearchFailure::RateLimited);
-    CHECK(http.calls == 1);
-    now += std::chrono::seconds(1);
-    http.response = {200, R"({"results":[]})", "", false};
-    CHECK(pool.search(normalize({{"query", "after"}}), nullptr).error == SearchFailure::None);
-    CHECK(http.calls == 2);
-}
-
-TEST_CASE("SearXNG pool chooses another origin only for a later operation", "[web.search.pool]") {
-    Http http;
-    auto now = std::chrono::steady_clock::time_point{};
-    auto wall = std::chrono::system_clock::time_point{};
-    SearxngPool pool(
-        http, {"https://a.example/search", "https://b.example/search"}, [&] { return now; },
-        [&] { return wall; });
-    http.response = {429, "", "", false};
-    http.response.retry_after = "120";
-    CHECK(pool.search(normalize({{"query", "first"}}), nullptr).error ==
-          SearchFailure::RateLimited);
-    CHECK(http.calls == 1);
-    CHECK(http.request.url == "https://a.example/search");
-    http.response = {200, R"({"results":[]})", "", false};
-    CHECK(pool.search(normalize({{"query", "second"}}), nullptr).error == SearchFailure::None);
-    CHECK(http.calls == 2);
-    CHECK(http.request.url == "https://b.example/search");
-    CHECK(pool.search(normalize({{"query", "third"}}), nullptr).error == SearchFailure::None);
-    CHECK(http.request.url == "https://b.example/search");
-}
-
-TEST_CASE("SearXNG retry-after dates and untrusted values bound eligibility", "[web.search.pool]") {
-    Http http;
-    auto now = std::chrono::steady_clock::time_point{};
-    auto wall = std::chrono::system_clock::from_time_t(0);
-    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
-    http.response = {429, "", "", false};
-    http.response.retry_after = "Thu, 01 Jan 1970 00:02:00 GMT";
-    CHECK(pool.search(normalize({{"query", "one"}}), nullptr).error == SearchFailure::RateLimited);
-    now += std::chrono::seconds(119);
-    CHECK(pool.search(normalize({{"query", "two"}}), nullptr).error == SearchFailure::RateLimited);
-    CHECK(http.calls == 1);
-    now += std::chrono::seconds(1);
-    http.response.retry_after = "999999999999999999999999999999999999";
-    CHECK(pool.search(normalize({{"query", "three"}}), nullptr).error ==
-          SearchFailure::RateLimited);
-    now += std::chrono::hours(24 * 365);
-    CHECK(pool.search(normalize({{"query", "four"}}), nullptr).error == SearchFailure::RateLimited);
-    CHECK(http.calls == 2);
-}
-
-TEST_CASE("pool reports selected origin and HTTP status on success", "[web.search.pool]") {
-    Http http;
-    SearxngPool pool(http, {"https://a.example/search"});
-    const auto result = run({{"query", "evidence"}}, pool, nullptr);
-    REQUIRE(result.output);
-    CHECK(result.output->at("search_origin") == "https://a.example:443");
-    CHECK(result.output->at("http_status") == 200);
-    CHECK(result.output->at("http_attempts") == 1);
-}
-
-TEST_CASE("pool handles service failures, invalid clocks and suspended origins",
-          "[web.search.pool]") {
-    Http http;
-    auto now = std::chrono::steady_clock::time_point{};
-    auto wall = std::chrono::system_clock::time_point::min();
-    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
-    http.response = {503, "server html must not leak", "", false};
-    http.response.retry_after = "Thu, 01 Jan 1970 01:00:00 GMT";
-    auto result = pool.search(normalize({{"query", "q"}}), nullptr);
-    CHECK(result.error == SearchFailure::ProviderUnavailable);
-    REQUIRE(result.detail);
-    CHECK(result.detail->find("source=local") != std::string::npos);
-    now += std::chrono::seconds(59);
-    result = pool.search(normalize({{"query", "q2"}}), nullptr);
-    CHECK(result.error == SearchFailure::ProviderUnavailable);
-    REQUIRE(result.detail);
-    CHECK(result.detail->find("cooldown_seconds=1") != std::string::npos);
-    CHECK(result.detail->find("http_attempts=0") != std::string::npos);
-    CHECK(http.calls == 1);
-    now += std::chrono::seconds(1);
-    http.response = {403, "challenge", "", false};
-    CHECK(pool.search(normalize({{"query", "q3"}}), nullptr).error ==
-          SearchFailure::ProviderRejected);
-    CHECK(pool.search(normalize({{"query", "q4"}}), nullptr).error ==
-          SearchFailure::ProviderRejected);
-    CHECK(http.calls == 2);
-}
-
-TEST_CASE("pool honors server wait for 503 and fallback for invalid retry metadata",
-          "[web.search.pool]") {
-    Http http;
-    auto now = std::chrono::steady_clock::time_point{};
-    auto wall = std::chrono::system_clock::time_point{};
-    SearxngPool pool(http, {"https://a.example/search"}, [&] { return now; }, [&] { return wall; });
-    http.response = {503, "", "", false};
-    http.response.retry_after = "300";
-    const auto result = pool.search(normalize({{"query", "q"}}), nullptr);
-    REQUIRE(result.detail);
-    CHECK(result.detail->find("source=server") != std::string::npos);
-    now += std::chrono::seconds(299);
-    CHECK(pool.search(normalize({{"query", "q"}}), nullptr).error ==
-          SearchFailure::ProviderUnavailable);
-    CHECK(http.calls == 1);
-    now += std::chrono::seconds(1);
-    http.response.retry_after = "bad\r\nheader";
-    CHECK(pool.search(normalize({{"query", "q"}}), nullptr).error ==
-          SearchFailure::ProviderUnavailable);
-    now += std::chrono::seconds(119);
-    CHECK(pool.search(normalize({{"query", "q"}}), nullptr).error ==
-          SearchFailure::ProviderUnavailable);
-    CHECK(http.calls == 2);
-}
-
-TEST_CASE("aliases of the same HTTPS origin share admission state", "[web.search.pool]") {
-    Http http;
-    auto now = std::chrono::steady_clock::time_point{};
-    SearxngPool pool(http, {"https://a.example/search", "https://A.EXAMPLE:443/search"},
-                     [&] { return now; });
-    http.response = {429, "", "", false};
-    CHECK(pool.search(normalize({{"query", "a"}}), nullptr).error == SearchFailure::RateLimited);
-    CHECK(pool.search(normalize({{"query", "b"}}), nullptr).error == SearchFailure::RateLimited);
-    CHECK(http.calls == 1);
-}
-
-TEST_CASE("invalid pool endpoint never exposes credentials or query", "[web.search.pool]") {
-    Http http;
-    SearxngPool pool(http, {"https://user:secret@host/search?key=secret"});
-    const auto result = pool.search(normalize({{"query", "hello"}}), nullptr);
-    CHECK(result.error == SearchFailure::NotConfigured);
-    CHECK(http.calls == 0);
-    REQUIRE(result.detail);
-    CHECK(result.detail->find("secret") == std::string::npos);
-    CHECK(result.detail->find("https://") == std::string::npos);
-}
-
-TEST_CASE("host pool resolution handles precedence, empty lists and limits", "[web.search.pool]") {
-    auto settings = resolveSearxngSettings("https://a.example/search,https://b.example/search",
-                                           "https://ignored.example/search", "90");
-    CHECK(settings.endpoints ==
-          std::vector<std::string>{"https://a.example/search", "https://b.example/search"});
-    CHECK(settings.fallback == std::chrono::seconds(90));
-    settings = resolveSearxngSettings(nullptr, "https://manual.example/search", "bad");
-    CHECK(settings.endpoints == std::vector<std::string>{"https://manual.example/search"});
-    CHECK(settings.fallback == std::chrono::seconds(60));
-    settings = resolveSearxngSettings("", "https://ignored.example/search", nullptr);
-    CHECK(settings.endpoints.empty());
-    settings = resolveSearxngSettings("https://a.example/search,,https://b.example/search", nullptr,
-                                      nullptr);
-    CHECK(settings.endpoints.empty());
-    settings = resolveSearxngSettings("https://a.example/search,https://A.EXAMPLE:443/search",
-                                      nullptr, nullptr);
-    CHECK(settings.endpoints.size() == 1);
-    std::string too_many;
-    for (int i = 0; i < 21; ++i)
-        too_many += (i ? "," : "") + std::string("https://a.example/search");
-    CHECK(resolveSearxngSettings(too_many.c_str(), nullptr, nullptr).endpoints.empty());
 }

@@ -219,89 +219,49 @@ runtime backend selector.
 
 ## Web search
 
-Interactive chat includes automatic `web.search` through SearXNG, using GET and
-`format=json`. The legacy default **https://search.lumy.live/search** is not
-currently qualified: live checks on 2026-12-07 found no usable instance among
-25 tested candidates. An operator may configure a pool of independently
-qualified origins. No API key, dynamic discovery, automatic retry or same-request
-fallback is used. Inference remains local;
-queries and filters go to the public instance operator and its upstream engines.
-Public availability, JSON access, supported filters and automation limits depend
-on that operator. Search can be rejected or rate limited; it has no SLA.
+Interactive chat uses DuckDuckGo Lite for `web.search`: one HTTPS GET to
+`https://lite.duckduckgo.com/lite/` with an identifiable Octopus user agent.
+Queries and filters are sent to that service. No API key, browser execution,
+proxy rotation, automatic retry, fallback, result-page fetch or pagination is
+used. Availability and automation limits are controlled by the service; this
+HTML interface is not a stable API or an uptime guarantee. `ask` has no tools.
 
-The native module passed HTTPS fixture, contract and installation checks. During
-2026-12-06 validation, the public endpoint rejected the general request and rate
-limited the news request. **Live acceptance remains pending**; historical JSON
-captures replayed successfully through the module, but do not establish current
-availability. Failed requests are reported without bypassing protection.
+The tool accepts a UTF-8 query, `max_results` (1–10), category, language,
+country and time range through the shared schema. The integration supports
+`general`, no language/country filter, and `day`, `week`, `month`, `year` as
+upstream time filters. The service's time filter does not prove publication or
+event dates. `news`, language, country and `hour` return an actionable local
+`unsupported_filter` listing all incompatible fields before HTTP. A general
+search can return news, but is not a dedicated news category. Filters are never
+silently dropped; change them only if consistent with the user's request.
+Searches in Portuguese can use Portuguese query text without claiming a strict
+language or region filter.
 
-The trusted tool declares `network.search` and runs without per-call approval,
-including without a TTY. `os.exec` retains its per-call shell approval. The model
-is instructed to search for recent/changeable or unsupported specific facts,
-use local tools for machine state, and respect requests not to search. This is
-model guidance, not a guaranteed offline mode. `ask` still has no tools. Qwen
-can omit citations or overstate excerpts; evaluation records those limits. After
-terminal web service failure the current turn finishes with a deterministic
-explanation; later web and shell calls in that batch are blocked. This also blocks
-an unrelated shell action proposed after the failure in the same turn; a later
-turn uses normal approval and tool policy. Native modules are
-trusted in-process code, not isolated extensions. Debug records queries/results.
+The bounded HTML parser extracts result titles, destination URLs and snippets,
+resolves ordinary wrapped links locally and rejects unsafe destinations and
+challenge pages. It does not follow links, execute HTML or load external entities.
+Dates remain null. `truncated` indicates that entries were clipped/discarded or
+another page was advertised; `partial` is reserved for upstream failures.
+An explicit no-results page yields an empty success; unknown layouts are errors.
+HTML changes, ad markup, and model interpretation remain limitations: a valid URL
+is not proof a passage supports every claim.
 
-Arguments are provider-neutral: required UTF-8 `query` (1–600 characters, at most
-2400 bytes, no controls or whitespace-only text), optional `max_results`
-(1–10/default 5), `category` (`general`/`news`, default `general`), ISO 639-1
-`language`, ISO 3166-1 alpha-2 `country`, and `time_range`
-(`hour`/`day`/`week`/`month`/`year`). This adapter sends categories and language
-(`all` when absent), fixes one page, and applies max_results locally.
-`country`, `hour` and `week` return `web.search.unsupported_filter` before HTTP;
-they are never silently approximated. Day/month/year depend on upstream support.
-The general schema does not promise every integration supports every filter.
+The registry owns search state across turns. After 429, 503, timeout or network
+failure, later requests wait for a monotonic cooldown; default fallback is 60 s,
+increasing on repeated failures up to 3600 s, while a longer valid Retry-After
+is respected. Challenge, invalid response or oversized response suspend search
+for that registry lifetime. No request is retried automatically; restarting the
+process discards local state but does not change the operator's limits. The chat
+budget remains two search proposals per turn and eight tool rounds. Terminal
+service failures finish the turn with a clear explanation; later search/shell
+proposals in the same batch are blocked, including unrelated shell actions in
+that batch. A later turn uses the normal per-call shell approval.
 
-Results expose an engine-provided identity, title, URL, bounded plain excerpts,
-nullable publication/update dates, actual UTC retrieval time, `recency_basis`,
-`partial` and `truncated`. For SearXNG, recency basis is `upstream` when requested,
-otherwise `none`; it does not guarantee publication or event recency. Missing or
-unrecognized publication dates stay null; human phrases such as “33 minutes ago”
-are never converted into invented timestamps. Updates remain null. `partial`
-means upstream failures; `truncated` means local clipping. No matches plus upstream
-failures is `provider_unavailable`, while an empty healthy response is success.
-Neither absence of matches nor partial coverage proves an event did not happen.
-
-The host clock and search budget remain per-turn: two proposals, including
-invalid/failed/duplicate proposals, within eight general tool rounds. Duplicate
-keys include defaulted category; errors preserve prior call IDs. Search leaves
-the next catalog on exhaustion and resets next turn. History is not compacted.
-Output is at most 16 KiB; decompressed HTTP bodies 256 KiB. HTTPS CA/hostname
-verification, 5 s connection/20 s operation deadlines, cooperative cancellation
-and disabled redirects are retained. libcurl is private to the module.
-
-`OCTOPUS_SEARXNG_URLS` configures up to 20 comma-separated endpoints, overriding
-`OCTOPUS_SEARXNG_URL` (the legacy single endpoint override). Each must be absolute
-HTTPS, without credentials, query or fragment, and end in `/search`. The host
-operator is responsible for qualification and recognizing shared operators or
-quotas; distinct hosts do not prove independent limits. Same-origin aliases share
-one slot. `OCTOPUS_SEARXNG_CA_BUNDLE` selects a trusted CA bundle. These settings
-are host configuration, never model arguments, and never disable TLS validation.
-Loopback is used only for controlled fixtures.
-
-The pool chooses one eligible origin before each independent request and never
-retries that request on another origin. A 429 or transient failure causes a local
-per-origin cooldown. `OCTOPUS_SEARXNG_COOLDOWN_SECONDS` sets the initial local
-fallback (1–3600, default 60); repeated failures increase it up to 3600 seconds.
-A longer valid server `Retry-After` is honored, including HTTP-date, without
-shortening it to that cap. 401, rejection/challenge and invalid JSON suspend an
-origin for the registry lifetime. If none is eligible, no HTTP is sent. State is
-owned by each loaded tool registry and is lost at restart; it is not a server
-quota, durable cache, or shared process-wide rate limiter. Debug tool results show
-selected origin, HTTP status and cooldown source/duration where available.
-
-`src/tool/web/search/engines/searxng/instances.json` is a dated candidate snapshot,
-not a list of approved destinations or a runtime dependency. Refresh it offline
-from the official `https://searx.space/data/instances.json` using
-`scripts/update_searxng_catalog.py --input RAW --output SNAPSHOT --limit 20
---collected-at UTC_ISO`. Existing dated qualification is retained unless
-`--reset-qualification` is supplied. Never treat the catalog alone as proof of
-JSON access, operator permission or independent quotas.
+The module uses libcurl and a private libxml2 HTML parser; TLS verification,
+5 s connection/20 s operation timeouts, cancellation, no redirect and 256 KiB
+body / 16 KiB output limits remain. Debug records queries, returned evidence,
+HTTP status and cooldown; it counts transport calls rather than server receipt.
+Native modules are trusted in-process code, not isolated extensions.
 
 Offline checks and opt-in probes:
 
@@ -309,28 +269,15 @@ Offline checks and opt-in probes:
 cmake --build build --target octopus_tests octopus_tool_tests octopus_web_search_domain_tests
 ctest --test-dir build -R 'web-search|tool-conformance|tool-module-registration' --output-on-failure
 cmake --build build --target octopus_web_search_probe octopus_web_search_module_probe
-./build/test/octopus_web_search_probe models/Qwen3.5-4B-Q4_K_M.gguf build/share/octopus/tools proposed
+./build/test/octopus_web_search_probe models/Qwen3.5-4B-Q4_K_M.gguf build/share/octopus/tools news-pt
 ```
 
-`web-search-domain-dip` compiles/tests the core with an injected fake engine,
-without libcurl or concrete adapters. `web-search-http-fixture` checks GET,
-headers, UTF-8 parameter encoding, TLS, redirects, gzip bounds, timeout,
-cancellation and the actual native module on disposable HTTPS. Standalone
-transport/module fixture cases skip without the wrapper. Default CTest never
-queries the public instance. Recorded sanitized Lumy JSON subsets live under
-`tests/tools/web/search/fixtures/` with capture provenance.
-
-The Qwen probe uses the real model/full catalog and the actual search domain
-and adapter over fake HTTP; all other tool handlers are simulated. It never
-executes shell or public requests;
-it records calls, correlation, continuation inclusion, full prompt tokens,
-generation tokens, answers, fake HTTP attempt counts and time. Optional case selection/source-count controls
-remain. `OCTOPUS_WEB_PROBE_REPLAY` accepts a recorded module result with
-`captured_at` and `payload`; select `replay-news` for success or `replay-error`
-for an instance error. This does not perform a live search. Exit zero alone is
-not semantic acceptance. The separate `octopus_web_search_module_probe TOOL_ROOT
-JSON_ARGUMENTS` executes exactly one real module request; it is opt-in and can
-access the public endpoint when invoked. No fetch or article verification exists.
+The model probe uses fake HTTP HTML and disables all local tool handlers; its
+cases are `news-pt`, `failure`, and `stable`. It records calls, outputs, prompt
+tokens and timing, without contacting the service or executing commands. The
+separate `octopus_web_search_module_probe TOOL_ROOT JSON_ARGUMENTS` makes a real
+request and is opt-in. CTest uses synthetic HTTPS fixtures and never queries the
+public service. A successful request or citation is not proof of factual support.
 
 ## Tools
 
@@ -349,9 +296,10 @@ rejected. Internal references work. `format` is annotation-only and defaults
 are not applied. Arguments must use an object schema; output may use any JSON
 type. Registry dispatch validates the schema, then optional module semantics,
 then consults the mandatory security policy before invoking the handler.
-The module table requires `execute` and optionally provides `label` and
-`validate_semantics`; the executor validates every returned output before it
-is observed. Output validation failure is a contract violation and does not
+The module table provides either stateless `execute` or the complete stateful
+`create`/`destroy`/`execute_stateful` trio, never both; `label` and
+`validate_semantics` are optional. The executor validates every returned output
+before it is observed. Output validation failure is a contract violation and does not
 roll back or retry effects already performed. Cancellation remains cooperative
 while the handler runs.
 

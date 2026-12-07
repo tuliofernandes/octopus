@@ -22,9 +22,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         request = urllib.parse.urlsplit(self.path)
         path = request.path
+        lite = path in ("/lite", "/lite/")
         if (
-            self.headers.get("Accept") != "application/json, text/html;q=0.9"
-            or self.headers.get("Accept-Language") != "en"
+            self.headers.get("Accept") != ("text/html" if lite else "application/json, text/html;q=0.9")
+            or (not lite and self.headers.get("Accept-Language") != "en")
             or self.headers.get("User-Agent") != "Octopus/1.0"
             or self.headers.get("Authorization") is not None
             or int(self.headers.get("Content-Length", "0")) != 0
@@ -54,30 +55,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = b"x" * (1024 * 1024) if path == "/oversize" else b'{"ok":true}'
-        if path == "/compressed_oversize":
-            body = gzip.compress(b"x" * (1024 * 1024))
-        if path == "/search":
+        if path == "/echo":
             query = urllib.parse.parse_qs(request.query)
-            if query.get("format") != ["json"] or not query.get("q"):
+            body = json.dumps({"query": query.get("q", [""])[0]}).encode("utf-8")
+        if lite:
+            query = urllib.parse.parse_qs(request.query)
+            if not query.get("q"):
                 self.send_response(400)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            response_fixture = os.environ.get("OCTOPUS_TEST_SEARXNG_RESPONSE")
-            body = json.dumps({
-                "query": query["q"][0],
-                "results": [{
-                    "title": "Fixture evidence",
-                    "url": "https://fixture.invalid/evidence",
-                    "content": "Fixture search evidence 731.",
-                    "publishedDate": None,
-                }],
-                "unresponsive_engines": [],
-            }).encode("utf-8")
-            if response_fixture:
+            body = (
+                '<html><body><table><tr><td><a class="result-link" '
+                'href="https://fixture.invalid/evidence">Fixture evidence</a></td></tr>'
+                '<tr><td class="result-snippet">Fixture Lite evidence 731 &amp; UTF-8.</td>'
+                '</tr></table></body></html>'
+            ).encode("utf-8")
+            if response_fixture := os.environ.get("OCTOPUS_TEST_DDG_RESPONSE"):
                 body = Path(response_fixture).read_bytes()
+        if path == "/compressed_oversize":
+            body = gzip.compress(b"x" * (1024 * 1024))
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/html; charset=utf-8" if lite else "application/json")
         if path == "/compressed_oversize":
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
@@ -113,8 +112,6 @@ def main():
         thread.start()
         env = os.environ.copy()
         env["OCTOPUS_TEST_HTTPS_URL"] = f"https://localhost:{server.server_port}"
-        env["OCTOPUS_SEARXNG_URL"] = env["OCTOPUS_TEST_HTTPS_URL"] + "/search"
-        env["OCTOPUS_SEARXNG_CA_BUNDLE"] = str(cert)
         env["OCTOPUS_TEST_HTTPS_CA"] = str(cert)
         try:
             return subprocess.run(args.command, env=env, check=False, timeout=20).returncode

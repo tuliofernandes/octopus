@@ -84,15 +84,32 @@ class ToolActivity final : public tool::ActivityObserver {
                 text += " (web search network error)";
             else if (code == "web.search.invalid_response")
                 text += " (invalid web search response)";
+            else if (code == "web.search.response_too_large")
+                text += " (web search response too large)";
             else if (code == "web.search.budget_exhausted")
                 text += " (web search attempt budget exhausted)";
             else if (code == "web.search.duplicate_query")
                 text += " (duplicate web search)";
             else if (code == "web.search.unsupported_filter") {
                 text += " (unsupported filter";
-                if (result.error->details &&
-                    (*result.error->details == "country" || *result.error->details == "time_range"))
-                    text += ": " + *result.error->details;
+                if (result.error->details) {
+                    const auto &fields = *result.error->details;
+                    std::size_t begin = 0;
+                    bool valid = !fields.empty();
+                    while (valid && begin < fields.size()) {
+                        const auto end = fields.find(',', begin);
+                        const auto field = fields.substr(begin, end - begin);
+                        valid = field == "category" || field == "language" || field == "country" ||
+                                field == "time_range";
+                        if (end == std::string::npos)
+                            break;
+                        begin = end + 1;
+                        if (begin == fields.size())
+                            valid = false;
+                    }
+                    if (valid)
+                        text += ": " + fields;
+                }
                 text += ")";
             }
             if (result.error->details) {
