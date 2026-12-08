@@ -1,4 +1,6 @@
 #include "../../../../src/tool/web/search/composition.hpp"
+#include "../../../../src/tool/web/search/helpers/normalizers.hpp"
+#include "../../../../src/tool/web/search/helpers/validators.hpp"
 #include "../../../../src/tool/web/search/search.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -33,7 +35,8 @@ TEST_CASE("search use case returns injected identity and metadata without concre
     Registry registry;
     REQUIRE(registry.add(
         loadManifest(SOURCE_TOOL_ROOT, "web", "search"),
-        [&](const auto &args, const auto *cancel) { return run(args, engine, cancel); }, validate));
+        [&](const auto &args, const auto *cancel) { return run(args, engine, cancel); },
+        validateArguments));
     AllowAllSecurityPolicy policy;
     Executor executor(registry, policy);
     auto result =
@@ -45,6 +48,9 @@ TEST_CASE("search use case returns injected identity and metadata without concre
     CHECK(result.output->at("partial") == true);
     CHECK(result.output->at("results")[0]["snippets"][0] == "Distinctive evidence");
     CHECK(engine.received.category == "news");
+    REQUIRE(result.evidence.size() == 1);
+    CHECK(result.evidence[0].text == "Distinctive evidence");
+    CHECK(result.evidence[0].source_url == "https://example.org/fact");
     engine.response.provider = "fixture-two";
     engine.response.recency_basis = RecencyBasis::Publication;
     result = executor.execute({"fixture-2", "web.search", {{"query", "facts"}}});
@@ -58,7 +64,7 @@ TEST_CASE("search use case returns injected identity and metadata without concre
                                      {{"query", std::string("a\0b", 3)}}})
         CHECK(executor.execute({"bad", "web.search", args}).status == Status::InvalidArguments);
     CHECK(engine.calls == 2);
-    CHECK(normalize({{"query", "x"}}).category == "general");
+    CHECK(normalizeRequest({{"query", "x"}}).category == "general");
 }
 
 TEST_CASE("neutral composition ownership destroys engine before its borrowed transport",
@@ -103,34 +109,4 @@ TEST_CASE("neutral composition ownership destroys engine before its borrowed tra
     }
     CHECK(engine_released_first);
     CHECK_FALSE(transport_alive);
-}
-
-TEST_CASE("neutral search retains validation bounds and typed failure",
-          "[web.search.domain][web.search]") {
-    CHECK_FALSE(validate({{"query", std::string("\xc0\xaf", 2)}}).empty());
-    CHECK_FALSE(validate({{"query", std::string(601, 'x')}}).empty());
-    CHECK(validate({{"query", "ciência"}, {"country", "br"}, {"language", "pt"}}).empty());
-    CHECK(normalize({{"query", "ciência"}, {"country", "br"}}).country == "BR");
-    CHECK_FALSE(validDate("2026-12-06T12:00:00"));
-    CHECK_FALSE(validDate("2026-13-06"));
-    CHECK(validDate("2024-02-29"));
-
-    struct Large : SearchEngine {
-        SearchResponse search(const SearchRequest &,
-                              const octopus::core::CancellationToken *) override {
-            auto response = SearchResponse::success({{"title",
-                                                      "https://example.org",
-                                                      {std::string(30000, 'x')},
-                                                      std::nullopt,
-                                                      std::nullopt}},
-                                                    "2026-12-06T12:00:00Z");
-            response.provider = "fixture";
-            return response;
-        }
-    } large;
-
-    const auto outcome = run({{"query", "x"}}, large, nullptr);
-    REQUIRE(outcome.status == HandlerStatus::Success);
-    CHECK(outcome.output->dump().size() <= 16384);
-    CHECK(outcome.output->at("truncated") == true);
 }

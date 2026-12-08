@@ -20,9 +20,11 @@ struct ToolModule {
     void (*destroy)(void *) = nullptr;
     Outcome (*execute_stateful)(void *, const nlohmann::json &, const core::CancellationToken *,
                                 ActivitySink *) = nullptr;
+    /* Pure canonicalization of valid or invalid arguments; no execution or authorization. */
+    std::string (*proposal_key)(const nlohmann::json &) = nullptr;
 };
 
 using ToolModuleEntry = const ToolModule *(*)();
-inline constexpr unsigned kToolModuleVersion = 5;
+inline constexpr unsigned kToolModuleVersion = 6;
 
 } /* namespace octopus::tool */

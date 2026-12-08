@@ -2,6 +2,7 @@
 
 #include "octopus/core/cancellation.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -36,32 +37,6 @@ enum class SearchFailure {
     ResponseTooLarge
 };
 
-inline const char *errorCode(SearchFailure error) {
-    switch (error) {
-    case SearchFailure::NotConfigured:
-        return "not_configured";
-    case SearchFailure::UnsupportedFilter:
-        return "unsupported_filter";
-    case SearchFailure::RateLimited:
-        return "rate_limited";
-    case SearchFailure::Timeout:
-        return "timeout";
-    case SearchFailure::NetworkError:
-        return "network_error";
-    case SearchFailure::ProviderUnavailable:
-        return "provider_unavailable";
-    case SearchFailure::ProviderRejected:
-        return "provider_rejected";
-    case SearchFailure::InvalidResponse:
-        return "invalid_response";
-    case SearchFailure::ResponseTooLarge:
-        return "response_too_large";
-    case SearchFailure::None:
-        return "";
-    }
-    return "invalid_response";
-}
-
 struct SearchResponse {
     std::vector<Source> results;
     std::string retrieved_at;
@@ -74,6 +49,8 @@ struct SearchResponse {
     std::optional<std::string> detail;
     std::optional<std::string> search_origin;
     long http_status = 0;
+    std::optional<std::uint64_t> cooldown_seconds;
+    std::vector<std::string> unsupported_fields{};
     std::optional<std::string> retry_after;
 
     static SearchResponse success(std::vector<Source> sources, std::string time) {

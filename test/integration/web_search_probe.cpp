@@ -3,6 +3,8 @@
 #include "octopus/cli/ask.hpp"
 #include "octopus/inference/backend/llama_cpp_backend.hpp"
 #include "tool/web/search/engines/duckduckgo/duckduckgo.hpp"
+#include "tool/web/search/helpers/normalizers.hpp"
+#include "tool/web/search/helpers/validators.hpp"
 #include "tool/web/search/search.hpp"
 
 #include <chrono>
@@ -130,17 +132,23 @@ int main(int argc, char **argv) {
         auto definition = octopus::tool::loadManifest(argv[2], identity.first, identity.second);
         const bool web = definition.identity() == "web.search";
         const bool hello = definition.identity() == "misc.hello_world";
-        if (!registry.add(definition, [&, web, hello](const auto &args, const auto *cancel) {
-                if (!web) {
-                    ++local_calls;
-                    if (name == "budget-local" && hello)
-                        return octopus::tool::Outcome::success("Hello, world! Random number 31415");
-                    return octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
-                        "fixture_disabled", "Synthetic fixture: local execution disabled"));
-                }
-                ++searches;
-                return octopus::tool::web_search::run(args, engine, cancel);
-            }))
+        if (!registry.add(
+                definition,
+                [&, web, hello](const auto &args, const auto *cancel) {
+                    if (!web) {
+                        ++local_calls;
+                        if (name == "budget-local" && hello)
+                            return octopus::tool::Outcome::success(
+                                "Hello, world! Random number 31415");
+                        return octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
+                            "fixture_disabled", "Synthetic fixture: local execution disabled"));
+                    }
+                    ++searches;
+                    return octopus::tool::web_search::run(args, engine, cancel);
+                },
+                {}, {},
+                web ? octopus::tool::ProposalKey(octopus::tool::web_search::proposalKey)
+                    : octopus::tool::ProposalKey{}))
             return 2;
     }
     octopus::tool::AllowAllSecurityPolicy policy;

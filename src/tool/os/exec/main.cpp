@@ -31,8 +31,11 @@ octopus::tool::Outcome execute(const nlohmann::json &args,
                                            : "Signal " + std::to_string(output.signal.value_or(0));
     if (output.cancelled)
         return tool::Outcome::cancelled(std::move(result), std::move(summary));
-    if (output.exit_code && *output.exit_code == 0)
-        return tool::Outcome::success(std::move(result), std::move(summary));
+    if (output.exit_code && *output.exit_code == 0) {
+        auto outcome = tool::Outcome::success(std::move(result), std::move(summary));
+        outcome.evidence.push_back({std::move(output.stdout_text)});
+        return outcome;
+    }
     auto error = tool::DomainError::make(output.exit_code ? "nonzero_exit" : "signalled",
                                          output.exit_code ? "Command exited with a nonzero status"
                                                           : "Command terminated by a signal",

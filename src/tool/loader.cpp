@@ -30,7 +30,7 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
         if (!raw)
             throw std::runtime_error("cannot load tool " + path.string() + ": " + dlerror());
         /**
-         * Both registered callbacks retain the library: their function pointers
+         * Registered callbacks retain the library: their function pointers
          * must remain valid until the registry releases its entries.
          */
         auto library = std::shared_ptr<void>(raw, [](void *p) { dlclose(p); });
@@ -41,7 +41,7 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
             throw std::runtime_error("invalid tool entry point: " + path.string());
         const ToolModule *module = entry();
         if (!module || module->version != kToolModuleVersion)
-            throw std::runtime_error("invalid tool module (expected ABI v5): " + path.string());
+            throw std::runtime_error("invalid tool module (expected ABI v6): " + path.string());
         const bool stateful = module->create && module->destroy && module->execute_stateful;
         if ((!stateful &&
              (!module->execute || module->create || module->destroy || module->execute_stateful)) ||
@@ -59,6 +59,7 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
         auto validate = module->validate_semantics;
         auto execute = module->execute;
         auto label = module->label;
+        auto proposal_key = module->proposal_key;
         auto execute_stateful = module->execute_stateful;
         if (!registry.addProgressive(
                 std::move(definition),
@@ -71,7 +72,11 @@ void loadTools(Registry &registry, const std::filesystem::path &root) {
                                [library, validate](const auto &args) { return validate(args); })
                          : ArgumentValidator{},
                 label ? ActivityLabel([library, label](const auto &args) { return label(args); })
-                      : ActivityLabel{}))
+                      : ActivityLabel{},
+                proposal_key ? ProposalKey([library, proposal_key](const auto &args) {
+                    return proposal_key(args);
+                })
+                             : ProposalKey{}))
             throw std::runtime_error("failed to register tool: " + dir.string());
     }
 }

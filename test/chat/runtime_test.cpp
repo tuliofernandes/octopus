@@ -763,7 +763,8 @@ TEST_CASE("fast os.exec commands remain visible in the completed chat transcript
     CHECK(screen.find("* Running /bin/echo") != std::string::npos);
     CHECK(screen.find("...     ") == std::string::npos);
     CHECK(screen.find("Running exit 2") != std::string::npos);
-    CHECK(screen.find("ms, error.done") != std::string::npos);
+    CHECK(screen.find("ms, error (Command exited with a nonzero status) Exit 2.done") !=
+          std::string::npos);
     CHECK(output.str().find("\x1b[31m* Running exit 2") != std::string::npos);
     const auto rows = visibleTranscript(output.str(), "\n");
     CHECK(rows.find("ms.\n* Running exit 2") != std::string::npos);
@@ -1174,8 +1175,10 @@ TEST_CASE("safe replay bounds repeated synthetic package inspection and preserve
         [&](const nlohmann::json &args, const auto *) -> octopus::tool::Outcome {
             ++executions;
             CHECK(args.at("command") == "dpkg -S screenfetch");
-            return octopus::tool::Outcome::success(nlohmann::json{
+            auto outcome = octopus::tool::Outcome::success(nlohmann::json{
                 {"stdout", "screenfetch: /usr/bin/screenfetch\n"}, {"exit_code", 0}});
+            outcome.evidence.push_back({"screenfetch: /usr/bin/screenfetch\n"});
+            return outcome;
         },
         [](const auto &) { return std::string{}; }));
     octopus::tool::AllowAllSecurityPolicy policy;
@@ -1349,7 +1352,8 @@ TEST_CASE("web search turn snapshots time and contains duplicate and batch propo
             ++executed;
             return octopus::tool::Outcome::success(nlohmann::json{
                 {"url", "https://example.org/fixture"}, {"retrieved_at", "2026-12-05T00:00:00Z"}});
-        }));
+        },
+        {}, {}, [](const auto &args) { return args.at("query").template get<std::string>(); }));
     octopus::tool::AllowAllSecurityPolicy policy;
     octopus::tool::Executor executor(registry, policy);
     std::string time = "2026-12-05T00:00:00Z";
@@ -1431,19 +1435,20 @@ TEST_CASE("search bounds count failed proposals and preserve accepted work on ca
     octopus::tool::Registry registry;
     int executed = 0;
     bool cancel = false;
-    REQUIRE(registry.add({"web",
-                          "search",
-                          "search",
-                          {{"type", "object"}, {"required", {"query"}}},
-                          {},
-                          {{"type", "object"}}},
-                         [&](const auto &, const auto *) {
-                             ++executed;
-                             return cancel ? octopus::tool::Outcome::cancelled()
-                                           : octopus::tool::Outcome::failure(
-                                                 octopus::tool::DomainError::make("not_configured",
-                                                                                  "Unavailable"));
-                         }));
+    REQUIRE(registry.add(
+        {"web",
+         "search",
+         "search",
+         {{"type", "object"}, {"required", {"query"}}},
+         {},
+         {{"type", "object"}}},
+        [&](const auto &, const auto *) {
+            ++executed;
+            return cancel ? octopus::tool::Outcome::cancelled()
+                          : octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
+                                "not_configured", "Web search is not configured.", std::nullopt,
+                                octopus::tool::FailureCategory::Unavailable));
+        }));
     octopus::tool::AllowAllSecurityPolicy policy;
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {}, 8,
@@ -1504,8 +1509,9 @@ TEST_CASE("terminal web failure contains later web and shell proposals in the tu
         registry.add({"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
                      [&](const auto &, const auto *) {
                          ++web;
-                         return octopus::tool::Outcome::failure(
-                             octopus::tool::DomainError::make("rate_limited", "Unavailable"));
+                         return octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
+                             "temporary_outage", "Provider is temporarily unreachable.",
+                             std::nullopt, octopus::tool::FailureCategory::Unavailable));
                      }));
     REQUIRE(registry.add({"os", "exec", "exec", {{"type", "object"}}, {}, {{"type", "object"}}},
                          [&](const auto &, const auto *) {
@@ -1520,7 +1526,8 @@ TEST_CASE("terminal web failure contains later web and shell proposals in the tu
     CHECK(shell == 0);
     REQUIRE(compiler.requests.size() == 1);
     CHECK(nlohmann::json::parse(chat.history().messages[4].content)["status"] == "failure");
-    CHECK(chat.history().messages.back().content.find("rate limited") != std::string::npos);
+    CHECK(chat.history().messages.back().content ==
+          "Provider is temporarily unreachable. Current information could not be verified.");
     const auto next = chat.turn("check local uptime", nullptr);
     CHECK(next);
     CHECK(web == 1);
@@ -1545,8 +1552,10 @@ TEST_CASE("chat displays a useful sanitized web filter diagnostic", "[web.search
     REQUIRE(registry.add(
         {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
         [](const auto &, const auto *) {
-            return octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
-                "unsupported_filter", "Unsupported filter", "time_range"));
+            return octopus::tool::Outcome::failure(
+                octopus::tool::DomainError::make("unsupported_filter", "Unsupported filter",
+                                                 "time_range"),
+                std::nullopt, "time_range");
         },
         {},
         [](const auto &) { return octopus::tool::ActivityDescriptor{"Searching web", "news"}; }));
@@ -1559,11 +1568,11 @@ TEST_CASE("chat displays a useful sanitized web filter diagnostic", "[web.search
     std::ostringstream output, errors;
     REQUIRE(octopus::runCliChat({}, llm, input, output, errors, presentation, &chat).exit_code ==
             0);
-    CHECK(visibleTranscript(output.str()).find("unsupported filter: time_range") !=
+    CHECK(visibleTranscript(output.str()).find("Unsupported filter) time_range") !=
           std::string::npos);
 }
 
-TEST_CASE("chat distinguishes web failure status, cooldown, filter and budget", "[web.search]") {
+TEST_CASE("CLI presents tool-owned messages without parsing private diagnostics", "[web.search]") {
     struct Parser : octopus::llm::AssistantResponseParser {
         octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
             if (raw.text == "call")
@@ -1577,15 +1586,14 @@ TEST_CASE("chat distinguishes web failure status, cooldown, filter and budget", 
         std::string code, detail, expected;
     };
 
-    for (const auto &test :
-         std::vector<Case>{{"rate_limited", "HTTP 429; cooldown_seconds=120; secret=hidden",
-                            "rate limited or cooling down) HTTP 429 (retry after 120 s)"},
-                           {"provider_rejected", "HTTP 403; secret=hidden",
-                            "provider rejected the request) HTTP 403"},
-                           {"unsupported_filter", "time_range", "unsupported filter: time_range"},
-                           {"unsupported_filter", "category,language,country",
-                            "unsupported filter: category,language,country"},
-                           {"budget_exhausted", "", "attempt budget exhausted"}}) {
+    for (const auto &test : std::vector<Case>{
+             {"rate_limited", "HTTP 429; cooldown_seconds=120; secret=hidden",
+              "Search is temporarily paused"},
+             {"provider_rejected", "HTTP 403; secret=hidden",
+              "Remote service declined this request"},
+             {"unsupported_filter", "time_range", "Time filter unsupported"},
+             {"unsupported_filter", "category,language,country", "Selected filters unsupported"},
+             {"budget_exhausted", "", "Search attempt budget exhausted"}}) {
         Compiler compiler;
         Backend backend;
         octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
@@ -1595,7 +1603,7 @@ TEST_CASE("chat distinguishes web failure status, cooldown, filter and budget", 
             {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
             [&](const auto &, const auto *) {
                 return octopus::tool::Outcome::failure(
-                    octopus::tool::DomainError::make(test.code, "Unavailable", test.detail));
+                    octopus::tool::DomainError::make(test.code, test.expected, test.detail));
             },
             {},
             [](const auto &) {
@@ -1639,8 +1647,9 @@ TEST_CASE("oversized web response terminates the turn without shell substitution
     REQUIRE(
         registry.add({"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
                      [](const auto &, const auto *) {
-                         return octopus::tool::Outcome::failure(
-                             octopus::tool::DomainError::make("response_too_large", "Unavailable"));
+                         return octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
+                             "response_too_large", "Response too large.", std::nullopt,
+                             octopus::tool::FailureCategory::Unavailable));
                      }));
     REQUIRE(registry.add({"os", "exec", "exec", {{"type", "object"}}, {}, {{"type", "object"}}},
                          [&](const auto &, const auto *) {
@@ -1691,13 +1700,18 @@ TEST_CASE("exhausted web budget requests one tool-free conclusion and contains i
         {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
         [&](const auto &, const auto *) {
             ++web;
-            return octopus::tool::Outcome::success(nlohmann::json{
+            auto outcome = octopus::tool::Outcome::success(nlohmann::json{
                 {"results",
                  {{{"title", "Source"},
                    {"url", "https://example.org/source"},
                    {"snippets", {web <= 2 ? "Verified passage" : "Next turn passage"}}},
                   {{"title", "Second"}, {"url", "https://example.org/second"}},
                   {{"title", "Third"}, {"url", "https://example.org/third"}}}}});
+            outcome.evidence = {{web <= 2 ? "Verified passage" : "Next turn passage",
+                                 "https://example.org/source", "Source"},
+                                {"", "https://example.org/second", "Second"},
+                                {"", "https://example.org/third", "Third"}};
+            return outcome;
         }));
     REQUIRE(registry.add({"os", "exec", "exec", {{"type", "object"}}, {}, {{"type", "object"}}},
                          [&](const auto &, const auto *) {
@@ -1990,4 +2004,97 @@ TEST_CASE("budget fallback bounds and safely renders untrusted tool output", "[t
     CHECK(text.find('\x1b') == std::string::npos);
     CHECK(text.find("…") != std::string::npos);
     CHECK_NOTHROW(nlohmann::json(text).dump());
+}
+
+TEST_CASE("chat uses failure category and policy scope rather than domain code strings",
+          "[web.search]") {
+    using namespace octopus;
+
+    struct Case {
+        std::string category, code;
+        tool::FailureCategory failure;
+        bool stops;
+    };
+
+    for (const auto &test :
+         std::vector<Case>{{"web", "rate_limited", tool::FailureCategory::Unspecified, false},
+                           {"web", "new_failure", tool::FailureCategory::Unavailable, true},
+                           {"other", "rate_limited", tool::FailureCategory::Unavailable, false}}) {
+        struct Calls : llm::AssistantResponseParser {
+            std::string identity;
+
+            explicit Calls(std::string value) : identity(std::move(value)) {}
+
+            llm::ParseResult parse(const llm::RawCompletion &raw) const override {
+                if (raw.text == "call")
+                    return llm::ParseResult::success({"",
+                                                      {{"", identity, nlohmann::json::object()},
+                                                       {"", "os.exec", {{"command", "uptime"}}}}});
+                return llm::ParseResult::success({raw.text});
+            }
+        } parser(test.category + ".search");
+
+        Compiler compiler;
+        Backend backend;
+        llm::ModelIntegration model({true, false, false}, compiler, parser);
+        llm::Runtime llm(model, backend);
+        tool::Registry registry;
+        REQUIRE(registry.add(
+            {test.category, "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
+            [&](const auto &, const auto *) {
+                return tool::Outcome::failure(tool::DomainError::make(
+                    test.code, "Public failure.", "private details", test.failure));
+            }));
+        int shell = 0;
+        REQUIRE(registry.add({"os", "exec", "exec", {{"type", "object"}}, {}, {{"type", "object"}}},
+                             [&](const auto &, const auto *) {
+                                 ++shell;
+                                 return tool::Outcome::success(nlohmann::json::object());
+                             }));
+        tool::AllowAllSecurityPolicy security;
+        tool::Executor executor(registry, security);
+        chat::Runtime runtime(llm, registry, executor, {});
+        const auto result = runtime.turn("question", nullptr);
+        REQUIRE(result);
+        CHECK(shell == (test.stops ? 0 : 1));
+        CHECK(result.value().response.text ==
+              (test.stops ? "Public failure. Current information could not be verified." : "done"));
+        CHECK(result.value().response.text.find("private details") == std::string::npos);
+    }
+}
+
+TEST_CASE("finalization consumes typed evidence without knowing tool output fields",
+          "[tool.budget]") {
+    struct Repeat : Backend {
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            return octopus::llm::InferenceResult::success(
+                {"call", octopus::llm::FinishReason::Stop, 0});
+        }
+    } backend;
+
+    Compiler compiler;
+    Parser parser;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    REQUIRE(registry.add(
+        {"misc", "hello", "opaque", {{"type", "object"}}, {}, {{"type", "object"}}},
+        [](const auto &, const auto *) {
+            auto result = octopus::tool::Outcome::success(nlohmann::json{{"opaque_field", 42}});
+            result.evidence = {{"Owned excerpt", "https://example.org/fact", "Source"},
+                               {"unsafe", "javascript:alert(1)", "unsafe"}};
+            return result;
+        }));
+    octopus::tool::AllowAllSecurityPolicy security;
+    octopus::tool::Executor executor(registry, security);
+    octopus::chat::Runtime runtime(llm, registry, executor, {}, 1);
+    const auto result = runtime.turn("question", nullptr);
+    REQUIRE(result);
+    CHECK(result.value().response.text.find("Owned excerpt") != std::string::npos);
+    CHECK(result.value().response.text.find("https://example.org/fact") != std::string::npos);
+    CHECK(result.value().response.text.find("javascript:") == std::string::npos);
+    CHECK(result.value().response.text.find("opaque_field") == std::string::npos);
 }

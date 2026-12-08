@@ -1,6 +1,7 @@
 #include "duckduckgo.hpp"
 
-#include "../../search.hpp"
+#include "../../helpers/timestamps.hpp"
+#include "../../helpers/validators.hpp"
 #include "octopus/infra/web/http_date.hpp"
 #include "octopus/infra/web/url.hpp"
 
@@ -306,10 +307,12 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         return result;
     }
     std::string unsupported;
+    std::vector<std::string> unsupported_fields;
     const auto add = [&](const char *field) {
         if (!unsupported.empty())
             unsupported += ",";
         unsupported += field;
+        unsupported_fields.emplace_back(field);
     };
     if (request.category != "general")
         add("category");
@@ -323,6 +326,7 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
     if (!unsupported.empty()) {
         auto result = SearchResponse::failure(SearchFailure::UnsupportedFilter);
         result.detail = std::move(unsupported);
+        result.unsupported_fields = std::move(unsupported_fields);
         return result;
     }
 
@@ -342,6 +346,7 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         const auto seconds =
             std::chrono::duration_cast<std::chrono::seconds>(remaining).count() +
             (remaining % std::chrono::seconds(1) != std::chrono::steady_clock::duration::zero());
+        result.cooldown_seconds = static_cast<std::uint64_t>(seconds);
         result.detail = "Search origin cooling down; cooldown_seconds=" + std::to_string(seconds) +
                         "; http_attempts=0";
         return result;
@@ -428,6 +433,7 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         const auto local = std::min<std::uint64_t>(3600, std::uint64_t{60} << (failures_ - 1));
         const auto server = infra::web::retrySeconds(http.retry_after, wall_());
         const auto wait = std::max(local, server);
+        result.cooldown_seconds = wait;
         until_ = std::max(until_, deadline(steady_(), wait));
         last_error_ = result.error;
         *result.detail += "; cooldown_seconds=" + std::to_string(wait) +

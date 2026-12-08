@@ -1,4 +1,6 @@
 #include "composition.hpp"
+#include "helpers/normalizers.hpp"
+#include "helpers/validators.hpp"
 #include "octopus/tool/module.hpp"
 #include "search.hpp"
 
@@ -34,7 +36,8 @@ extern "C" const octopus::tool::ToolModule *octopusToolModule() {
         m.destroy = destroy;
         m.execute_stateful = execute;
         m.label = label;
-        m.validate_semantics = octopus::tool::web_search::validate;
+        m.proposal_key = octopus::tool::web_search::proposalKey;
+        m.validate_semantics = octopus::tool::web_search::validateArguments;
         return m;
     }();
     return &module;

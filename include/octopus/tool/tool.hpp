@@ -43,9 +43,24 @@ enum class CommonError {
     InternalError
 };
 
+/**
+ * Classification only: the consumer owns retry and turn-continuation policy.
+ */
+enum class FailureCategory { Unspecified, Unavailable };
+
+/**
+ * Untrusted evidence for bounded chat finalization, separate from the tool envelope.
+ */
+struct Evidence {
+    std::string text;
+    std::string source_url{};
+    std::string title{};
+};
+
 struct Error {
     std::string code, message;
     std::optional<std::string> details;
+    FailureCategory category = FailureCategory::Unspecified;
     static Error common(CommonError error, std::optional<std::string> details = std::nullopt);
 };
 
@@ -54,9 +69,12 @@ struct DomainError {
     std::string code, message;
     std::optional<std::string> details;
 
+    FailureCategory category = FailureCategory::Unspecified;
+
     static DomainError make(std::string code, std::string message,
-                            std::optional<std::string> details = std::nullopt) {
-        return {std::move(code), std::move(message), std::move(details)};
+                            std::optional<std::string> details = std::nullopt,
+                            FailureCategory category = FailureCategory::Unspecified) {
+        return {std::move(code), std::move(message), std::move(details), category};
     }
 };
 
@@ -65,6 +83,8 @@ struct Outcome {
     std::optional<nlohmann::json> output;
     std::optional<DomainError> error;
     std::optional<std::string> summary;
+
+    std::vector<Evidence> evidence{};
 
     static Outcome success(nlohmann::json output,
                            std::optional<std::string> summary = std::nullopt) {
@@ -92,6 +112,7 @@ struct Result {
     std::optional<Error> error;
     std::optional<std::chrono::steady_clock::duration> duration = std::nullopt;
     std::optional<std::string> summary = std::nullopt;
+    std::vector<Evidence> evidence{};
 };
 
 /* Serialize status, output and error; correlation and presentation metadata stay outside. */
@@ -103,22 +124,30 @@ using ProgressHandler =
 /* Returns an empty string for valid arguments or a diagnostic otherwise. */
 using ArgumentValidator = std::function<std::string(const nlohmann::json &)>;
 
+/**
+ * Pure, total canonicalization of a proposal, including invalid arguments.
+ */
+using ProposalKey = std::function<std::string(const nlohmann::json &)>;
+
 struct Entry {
     Definition definition;
     ProgressHandler handler;
     ArgumentValidator validator;
     ArgumentValidator output_validator;
     ActivityLabel label;
+    ProposalKey proposal_key{};
 };
 
 class Registry {
   public:
     bool add(Definition definition, Handler handler, ArgumentValidator validator = {},
-             ActivityLabel label = {});
+             ActivityLabel label = {}, ProposalKey proposal_key = {});
     bool addProgressive(Definition definition, ProgressHandler handler,
-                        ArgumentValidator validator = {}, ActivityLabel label = {});
+                        ArgumentValidator validator = {}, ActivityLabel label = {},
+                        ProposalKey proposal_key = {});
     const Entry *find(const std::string &identity) const;
     std::vector<Definition> definitions() const;
+    std::string proposalKey(const Call &) const;
 
   private:
     std::map<std::string, Entry> entries_;

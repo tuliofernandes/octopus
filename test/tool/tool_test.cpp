@@ -366,7 +366,7 @@ TEST_CASE("loader rejects ABI v3 before reading callbacks") {
     fs::copy_file(LEGACY_MODULE_PATH, dir / (std::string("tool") + TOOL_MODULE_SUFFIX),
                   fs::copy_options::overwrite_existing);
     Registry registry;
-    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v5"));
+    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v6"));
     fs::remove_all(root);
 }
 
@@ -609,4 +609,58 @@ TEST_CASE("stateful module destroys state before unloading its library", "[tool.
     CHECK(events.rfind("create\ndestroy\n", 0) == 0);
     if (events.find("unload") != std::string::npos)
         CHECK(events == "create\ndestroy\nunload\n");
+}
+
+TEST_CASE("executor preserves typed failures outside the public envelope") {
+    Registry registry;
+    REQUIRE(registry.add({"test", "custom", "custom", kSchema, {}, nlohmann::json::object()},
+                         [](const auto &, const auto *) {
+                             return Outcome::failure(DomainError::make(
+                                 "new_error", "Public explanation", "technical details",
+                                 FailureCategory::Unavailable));
+                         }));
+    AllowAllSecurityPolicy policy;
+    const auto result =
+        Executor(registry, policy).execute({"id", "test.custom", nlohmann::json::object()});
+    REQUIRE(result.error);
+    CHECK(result.error->category == FailureCategory::Unavailable);
+    const auto payload = resultPayload(result);
+    CHECK(payload["error"]["code"] == "test.custom.new_error");
+    CHECK(payload["error"]["message"] == "Public explanation");
+    CHECK_FALSE(payload["error"].contains("category"));
+    CHECK_FALSE(payload.contains("evidence"));
+}
+
+TEST_CASE("loaded search module supplies canonical proposal keys without executing") {
+    Registry registry;
+    loadTools(registry, TOOL_RESOURCE_ROOT);
+    CHECK(registry.proposalKey({"one", "web.search", {{"query", "q"}, {"country", "br"}}}) ==
+          registry.proposalKey(
+              {"two",
+               "web.search",
+               {{"query", "q"}, {"country", "BR"}, {"category", "general"}, {"max_results", 5}}}));
+    CHECK_NOTHROW(registry.proposalKey({"bad", "web.search", 42}));
+    auto key = registry.find("web.search")->proposal_key;
+    REQUIRE(key);
+    registry = Registry{};
+    CHECK(key({{"query", "q"}}) ==
+          key({{"query", "q"}, {"category", "general"}, {"max_results", 5}}));
+}
+
+TEST_CASE("invalid failure categories are contract violations") {
+    Registry registry;
+    REQUIRE(registry.add({"test", "bad", "bad", kSchema, {}, nlohmann::json::object()},
+                         [](const auto &, const auto *) {
+                             return Outcome::failure(
+                                 DomainError::make("bad", "Bad", std::nullopt,
+                                                   static_cast<FailureCategory>(99)),
+                                 std::nullopt, "unvalidated summary");
+                         }));
+    AllowAllSecurityPolicy policy;
+    const auto result =
+        Executor(registry, policy).execute({"id", "test.bad", nlohmann::json::object()});
+    REQUIRE(result.error);
+    CHECK(result.error->code == "contract_violation");
+    CHECK(result.error->category == FailureCategory::Unspecified);
+    CHECK_FALSE(result.summary);
 }

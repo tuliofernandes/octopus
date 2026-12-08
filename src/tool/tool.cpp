@@ -45,7 +45,7 @@ nlohmann::json resultPayload(const Result &result) {
 }
 
 bool Registry::add(Definition definition, Handler handler, ArgumentValidator validator,
-                   ActivityLabel label) {
+                   ActivityLabel label, ProposalKey proposal_key) {
     if (!handler)
         return false;
     return addProgressive(
@@ -53,11 +53,12 @@ bool Registry::add(Definition definition, Handler handler, ArgumentValidator val
         [handler = std::move(handler)](const auto &args, const auto *cancel, auto *) {
             return handler(args, cancel);
         },
-        std::move(validator), std::move(label));
+        std::move(validator), std::move(label), std::move(proposal_key));
 }
 
 bool Registry::addProgressive(Definition definition, ProgressHandler handler,
-                              ArgumentValidator validator, ActivityLabel label) {
+                              ArgumentValidator validator, ActivityLabel label,
+                              ProposalKey proposal_key) {
     static const std::regex identifier("[a-z][a-z0-9_]*");
     if (!handler || !validPermissions(definition.permissions) ||
         !std::regex_match(definition.category, identifier) ||
@@ -74,8 +75,9 @@ bool Registry::addProgressive(Definition definition, ProgressHandler handler,
         };
         const auto identity = definition.identity();
         return entries_
-            .emplace(identity, Entry{std::move(definition), std::move(handler),
-                                     std::move(validator), std::move(output), std::move(label)})
+            .emplace(identity,
+                     Entry{std::move(definition), std::move(handler), std::move(validator),
+                           std::move(output), std::move(label), std::move(proposal_key)})
             .second;
     } catch (const std::exception &) {
         return false;
@@ -92,6 +94,18 @@ std::vector<Definition> Registry::definitions() const {
     for (const auto &entry : entries_)
         definitions.push_back(entry.second.definition);
     return definitions;
+}
+
+std::string Registry::proposalKey(const Call &call) const {
+    const auto *entry = find(call.identity);
+    if (entry && entry->proposal_key) {
+        try {
+            return entry->proposal_key(call.arguments);
+        } catch (...) {
+            /* Invalid proposals still count; semantic callbacks must not bypass containment. */
+        }
+    }
+    return call.arguments.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 Error Error::common(CommonError error, std::optional<std::string> details) {
@@ -172,7 +186,6 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
         try {
             auto outcome = entry->handler(call.arguments, cancellation, observer ? &sink : nullptr);
             result.duration = std::chrono::steady_clock::now() - start;
-            result.summary = std::move(outcome.summary);
             const bool cancelled = outcome.status == HandlerStatus::Cancelled;
             const bool valid_status = outcome.status == HandlerStatus::Success ||
                                       outcome.status == HandlerStatus::Failure || cancelled;
@@ -189,13 +202,18 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
                      (!std::regex_match(outcome.error->code, std::regex("[a-z][a-z0-9_]*")) ||
                       outcome.error->message.empty()))
                 violation = "invalid domain error";
+            else if (outcome.error && outcome.error->category != FailureCategory::Unspecified &&
+                     outcome.error->category != FailureCategory::Unavailable)
+                violation = "invalid failure category";
             else if (outcome.output)
                 violation = entry->output_validator(*outcome.output);
             if (!violation.empty()) {
                 result.status = cancelled ? Status::Cancelled : Status::Failure;
                 result.error = Error::common(CommonError::ContractViolation, std::move(violation));
             } else {
+                result.summary = std::move(outcome.summary);
                 result.output = std::move(outcome.output);
+                result.evidence = std::move(outcome.evidence);
                 if (cancelled) {
                     result.status = Status::Cancelled;
                     result.error = Error::common(CommonError::Cancelled);
@@ -203,7 +221,8 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
                     result.status = Status::Failure;
                     result.error =
                         Error{call.identity + "." + outcome.error->code,
-                              std::move(outcome.error->message), std::move(outcome.error->details)};
+                              std::move(outcome.error->message), std::move(outcome.error->details),
+                              outcome.error->category};
                 } else {
                     result.status = Status::Success;
                     result.error = std::nullopt;

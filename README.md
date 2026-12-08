@@ -300,7 +300,7 @@ public service. A successful request or citation is not proof of factual support
 
 The independent `octopus_tool` library discovers version-2 JSON manifests under
 category/name directories and loads adjacent native `tool` modules. Modules use
-ABI v5 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
+ABI v6 (`octopusToolModule`), a compatible C++ ABI and nlohmann_json version;
 earlier ABIs are rejected and all distributed modules must be rebuilt together.
 Modules are trusted code loaded into the Octopus process.
 
@@ -314,8 +314,16 @@ are not applied. Arguments must use an object schema; output may use any JSON
 type. Registry dispatch validates the schema, then optional module semantics,
 then consults the mandatory security policy before invoking the handler.
 The module table provides either stateless `execute` or the complete stateful
-`create`/`destroy`/`execute_stateful` trio, never both; `label` and
-`validate_semantics` are optional. The executor validates every returned output
+`create`/`destroy`/`execute_stateful` trio, never both; `label`,
+`validate_semantics` and the pure `proposal_key` callback are optional. The latter
+provides a tool-owned canonical key for proposal deduplication; it must tolerate
+invalid arguments and does not validate, authorize or execute the call.
+Domain failures carry a public message and an internal `FailureCategory`; tools
+classify their own errors, while chat policies decide how the turn proceeds.
+Outcomes may provide typed, untrusted evidence for bounded finalization, and
+`summary` is a curated presentation diagnostic. These metadata remain outside
+the JSON result envelope. ABI v6 requires rebuilding all native modules.
+The executor validates every returned output
 before it is observed. Output validation failure is a contract violation and does not
 roll back or retry effects already performed. Cancellation remains cooperative
 while the handler runs.

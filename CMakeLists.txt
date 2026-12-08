@@ -14,6 +14,16 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/web/search/engine.hpp
         src/tool/web/search/search.hpp
         src/tool/web/search/search.cpp
+        src/tool/web/search/helpers/validators.hpp
+        src/tool/web/search/helpers/validators.cpp
+        src/tool/web/search/helpers/normalizers.hpp
+        src/tool/web/search/helpers/normalizers.cpp
+        src/tool/web/search/helpers/errors.hpp
+        src/tool/web/search/helpers/errors.cpp
+        src/tool/web/search/helpers/responses.hpp
+        src/tool/web/search/helpers/responses.cpp
+        src/tool/web/search/helpers/timestamps.hpp
+        src/tool/web/search/helpers/timestamps.cpp
         src/tool/web/search/http.hpp
         include/octopus/infra/web/http.hpp
         include/octopus/infra/web/url.hpp
@@ -28,6 +38,10 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/web/search/main.cpp
         tests/tools/web/search/search_test.cpp
         tests/tools/web/search/domain_test.cpp
+        tests/tools/web/search/helpers/validators_test.cpp
+        tests/tools/web/search/helpers/normalizers_test.cpp
+        tests/tools/web/search/helpers/errors_test.cpp
+        tests/tools/web/search/helpers/responses_test.cpp
         include/octopus/tool/security.hpp
         src/tool/security.cpp
         include/octopus/cli/tool_approval.hpp
@@ -45,6 +59,14 @@ set(OCTOPUS_FORMAT_SOURCES
         src/chat/instructions/turn.cpp
         include/octopus/chat/runtime.hpp
         src/chat/runtime.cpp
+        src/chat/search_turn_policy.hpp
+        src/chat/search_turn_policy.cpp
+        src/chat/turn_finalization.hpp
+        src/chat/turn_finalization.cpp
+        src/chat/turn_request.hpp
+        src/chat/turn_request.cpp
+        src/chat/tool_batch.hpp
+        src/chat/tool_batch.cpp
         test/chat/runtime_test.cpp
         include/octopus/core/cancellation.hpp
         include/octopus/tool/activity.hpp
@@ -187,12 +209,25 @@ target_compile_options(octopus_infra_web PRIVATE -Wall -Wextra -Wpedantic -Werro
 target_link_libraries(octopus_infra_web PRIVATE CURL::libcurl Threads::Threads)
 set_target_properties(octopus_infra_web PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(octopus_web_search_domain STATIC
+        src/tool/web/search/search.cpp
+        src/tool/web/search/helpers/validators.cpp
+        src/tool/web/search/helpers/normalizers.cpp
+        src/tool/web/search/helpers/errors.cpp
+        src/tool/web/search/helpers/responses.cpp
+        src/tool/web/search/helpers/timestamps.cpp
+)
+target_link_libraries(octopus_web_search_domain PUBLIC octopus_tool)
+target_compile_features(octopus_web_search_domain PUBLIC cxx_std_17)
+target_compile_options(octopus_web_search_domain PRIVATE -Wall -Wextra -Wpedantic -Werror)
+set_target_properties(octopus_web_search_domain PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 octopus_add_tool(octopus_tool_web_search CATEGORY web NAME search
-        SOURCES src/tool/web/search/main.cpp src/tool/web/search/search.cpp
+        SOURCES src/tool/web/search/main.cpp
                 src/tool/web/search/engines/composition.cpp
                 src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
         CONFORMANCE tests/tools/web/search/search_test.cpp)
-target_link_libraries(octopus_tool_web_search PRIVATE octopus_infra_web LibXml2::LibXml2)
+target_link_libraries(octopus_tool_web_search PRIVATE octopus_web_search_domain octopus_infra_web LibXml2::LibXml2)
 get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 
 add_library(octopus_llm STATIC
@@ -205,6 +240,10 @@ target_compile_features(octopus_llm PUBLIC cxx_std_17)
 target_compile_options(octopus_llm PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 add_library(octopus_chat STATIC
+        src/chat/search_turn_policy.cpp
+        src/chat/turn_finalization.cpp
+        src/chat/turn_request.cpp
+        src/chat/tool_batch.cpp
         src/chat/runtime.cpp
         src/chat/instructions/builtin.cpp
         src/chat/instructions/os_exec.cpp
