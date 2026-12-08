@@ -67,11 +67,15 @@ std::string visibleTranscript(const std::string &output, const std::string &sepa
         const char ch = output[i];
         if (ch == '\x1b' && i + 1 < output.size() && output[i + 1] == '[') {
             i += 2;
+            const auto parameters = i;
             while (i < output.size() && (output[i] < '@' || output[i] > '~'))
                 ++i;
-            if (i < output.size() && output[i] == 'K')
-                rows[row].clear();
-            else if (i < output.size() && output[i] == 'A' && row > 0)
+            if (i < output.size() && output[i] == 'K') {
+                if (output.substr(parameters, i - parameters) == "2")
+                    rows[row].clear();
+                else if (column < rows[row].size())
+                    rows[row].resize(column);
+            } else if (i < output.size() && output[i] == 'A' && row > 0)
                 --row;
         } else if (ch == '\r') {
             column = 0;
@@ -922,7 +926,9 @@ TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {});
     octopus::ChatPresentation presentation;
-    presentation.capabilities = {true, true, true, false, false, false, 80};
+    presentation.capabilities = {true, true, true, true, true, false, 80};
+    presentation.capabilities.response_background = octopus::TerminalRgb{30, 36, 44};
+    presentation.capabilities.truecolor = true;
 
     struct Buffer : std::streambuf {
         std::mutex mutex;
@@ -967,9 +973,11 @@ TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
     };
     const bool first = waitRound(1);
     std::string initial;
+    std::string initial_raw;
     {
         std::lock_guard<std::mutex> lock(buffer.mutex);
         initial = visibleTranscript(buffer.bytes, "\n");
+        initial_raw = buffer.bytes;
     }
     releaseRound(1);
     const bool second = waitRound(2);
@@ -978,10 +986,10 @@ TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
         std::unique_lock<std::mutex> lock(buffer.mutex);
         buffer.changed.wait_for(lock, std::chrono::seconds{2}, [&] {
             const auto screen = visibleTranscript(buffer.bytes, "\n");
-            return screen.find("ms.\n\n|") != std::string::npos ||
-                   screen.find("ms.\n\n/") != std::string::npos ||
-                   screen.find("ms.\n\n-") != std::string::npos ||
-                   screen.find("ms.\n\n\\") != std::string::npos;
+            return screen.find("ms.\n|") != std::string::npos ||
+                   screen.find("ms.\n/") != std::string::npos ||
+                   screen.find("ms.\n-") != std::string::npos ||
+                   screen.find("ms.\n\\") != std::string::npos;
         });
         between = visibleTranscript(buffer.bytes, "\n");
     }
@@ -995,7 +1003,8 @@ TEST_CASE("spinner spacing does not leave gaps between tool rounds") {
     CHECK(first);
     CHECK(second);
     CHECK(initial.find("\n|") != std::string::npos);
-    CHECK(between.find("ms.\n\n") != std::string::npos);
+    CHECK(initial_raw.find("\x1b[48;") == std::string::npos);
+    CHECK(between.find("ms.\n\n") == std::string::npos);
     CHECK(final.find("ms.\n* Running /bin/echo second") != std::string::npos);
     CHECK(final.find("ms.\n\ndone") != std::string::npos);
 }

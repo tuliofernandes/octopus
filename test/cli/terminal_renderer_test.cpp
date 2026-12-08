@@ -288,7 +288,7 @@ TEST_CASE("animated spinner advances and disappears without a duration label",
     CHECK(buffer.text.find("Thought for") == std::string::npos);
     CHECK(buffer.text.find("\xE2\xA0\x8B") != std::string::npos);
     CHECK(buffer.text.find("\xE2\xA0\x99") != std::string::npos);
-    const std::string clear = "\r\x1b[2K\x1b[0m\r\x1b[1A";
+    const std::string clear = "\r\x1b[2K\x1b[0m";
     REQUIRE(buffer.text.size() >= clear.size());
     CHECK(buffer.text.compare(buffer.text.size() - clear.size(), clear.size(), clear) == 0);
 }
@@ -985,7 +985,8 @@ TEST_CASE("response background spans approval activity and final empty line") {
     renderer.renderAssistant("answer");
     renderer.finishTurn();
     const auto text = out.str();
-    CHECK(text.find("approval\n" + empty_row) != std::string::npos);
+    CHECK(text.find("approval\n") < text.find("Running command"));
+    CHECK(text.find(empty_row, text.find("approval\n")) < text.find("Running command"));
     CHECK(text.find("1ms.\x1b[K\x1b[0m\n" + empty_row + "approval again") != std::string::npos);
     CHECK(text.find("answer\x1b[K\x1b[0m\n" + empty_row) != std::string::npos);
 }
@@ -1031,4 +1032,77 @@ TEST_CASE("interrupted activity closes the response background", "[terminal-rend
     const std::string empty = "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n";
     REQUIRE(out.str().size() >= empty.size());
     CHECK(out.str().substr(out.str().size() - empty.size()) == empty);
+}
+
+TEST_CASE("waiting spinner does not create a response margin before content",
+          "[terminal-renderer]") {
+    std::ostringstream out;
+    auto caps = enhancedCapabilities();
+    std::atomic<unsigned> width_queries{0};
+    octopus::TranscriptRenderer renderer(
+        out, caps,
+        [&] {
+            ++width_queries;
+            return std::optional<std::size_t>{80};
+        },
+        std::chrono::milliseconds{1});
+    renderer.beginTurn();
+    renderer.startSpinner();
+    for (int i = 0; i < 100 && width_queries.load() < 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    renderer.stopSpinner();
+    REQUIRE(width_queries.load() >= 3);
+    const std::string empty = "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n";
+    CHECK(out.str().find(empty) == std::string::npos);
+    CHECK(out.str().find("⠙") != std::string::npos);
+    renderer.renderAssistant("ready");
+    CHECK(out.str().find(empty) != std::string::npos);
+}
+
+TEST_CASE("first real tool activity begins with the response margin", "[terminal-renderer]") {
+    std::ostringstream out;
+    auto caps = enhancedCapabilities();
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.beginTurn();
+    renderer.startSpinner();
+    renderer.updateActivity("Searching");
+    const std::string empty = "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n";
+    renderer.finishActivity("2ms.", false);
+    renderer.updateActivity("Running");
+    renderer.stopSpinner();
+    const auto margin = out.str().find(empty);
+    const auto content = out.str().find("Searching");
+    REQUIRE(margin != std::string::npos);
+    REQUIRE(content != std::string::npos);
+    CHECK(content > margin);
+    CHECK(out.str().find(empty, margin + empty.size()) == std::string::npos);
+}
+
+TEST_CASE("unrenderable tool activity does not emit a response margin", "[terminal-renderer]") {
+    for (const auto &caps :
+         {octopus::TerminalCapabilities{},
+          octopus::TerminalCapabilities{true, true, true, true, true, true, 3}}) {
+        std::ostringstream out;
+        octopus::TranscriptRenderer renderer(out, caps);
+        renderer.beginTurn();
+        renderer.updateActivity("Searching");
+        CHECK(out.str().empty());
+    }
+}
+
+TEST_CASE("tool activity creates its margin when terminal width becomes usable",
+          "[terminal-renderer]") {
+    std::ostringstream out;
+    auto caps = enhancedCapabilities();
+    std::size_t width = 3;
+    octopus::TranscriptRenderer renderer(out, caps,
+                                         [&] { return std::optional<std::size_t>{width}; });
+    renderer.beginTurn();
+    renderer.updateActivity("Searching");
+    CHECK(out.str().empty());
+    width = 80;
+    renderer.updateActivity("Searching");
+    const std::string empty = "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n";
+    CHECK(out.str().rfind(empty, 0) == 0);
+    CHECK(out.str().find("Searching") != std::string::npos);
 }

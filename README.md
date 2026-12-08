@@ -146,9 +146,12 @@ generation, Octopus shows an animated transient spinner and removes it before
 writing the complete parsed assistant response once. The dormant thinking and
 elapsed-time presentation path is retained for future structured thinking but
 is not displayed today. Raw generation chunks are not displayed. Exactly one
-blank row begins and ends each user input and assistant response block. The
-input margins use the normal terminal background; response margins use the
-response background when available.
+blank row begins and ends each user input and assistant response block, except
+the first input has no leading blank row. Input margins use the normal terminal
+background; response margins use the response background when available and
+their leading row appears only when response content starts. At an input prompt,
+the first Ctrl+C displays `Press again to exit`; a second consecutive Ctrl+C
+exits. Submitting input resets this sequence.
 
 When terminal color discovery succeeds, each assistant response receives a
 subtly contrasting full-width background derived from the terminal's own

@@ -225,8 +225,8 @@ TEST_CASE("CLI chat clears its spinner before one highlighted Markdown response"
         octopus::runCliChat(options, harness.runtime, in, out, err, std::move(presentation));
 
     CHECK(result.exit_code == 0);
-    CHECK(out.str() == "\n❯ \n\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n\r\x1b[2K\xE2\xA0\x8B\x1b[0m"
-                       "\r\x1b[2K\x1b[0m\r\x1b[1A"
+    CHECK(out.str() == "❯ \n\r\x1b[2K\xE2\xA0\x8B\x1b[0m"
+                       "\r\x1b[2K\x1b[0m"
                        "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n"
                        "\x1b[48;2;16;24;32m"
                        "\x1b[1;36;48;2;16;24;32mFinal answer\x1b[0m"
@@ -328,7 +328,7 @@ TEST_CASE("CLI chat clears interactive activity before backend diagnostics", "[c
         octopus::runCliChat(options, harness.runtime, in, out, err, std::move(presentation));
 
     CHECK(result.exit_code == 1);
-    CHECK(out.str() == "\n❯ \n\n\r\x1b[2K\xE2\xA0\x8B\x1b[0m\r\x1b[2K\x1b[0m\r\x1b[1A");
+    CHECK(out.str() == "❯ \n\r\x1b[2K\xE2\xA0\x8B\x1b[0m\r\x1b[2K\x1b[0m");
     CHECK(out.str().find("Thought for") == std::string::npos);
     CHECK(err.str() == "model failed\n");
 }
@@ -467,7 +467,7 @@ TEST_CASE("redirected chat denies tool approval without consuming the next user 
     CHECK(out.str() == "second response\n\n");
 }
 
-TEST_CASE("CLI first interactive input begins after a blank line with the Unicode prompt",
+TEST_CASE("CLI first interactive input begins with the Unicode prompt without a top margin",
           "[chat]") {
     RuntimeHarness<RecordingBackend> harness(
         std::vector<octopus::llm::InferenceResult>{successfulCompletion("answer")});
@@ -479,7 +479,7 @@ TEST_CASE("CLI first interactive input begins after a blank line with the Unicod
     presentation.capabilities.utf8 = true;
     REQUIRE(octopus::runCliChat(options, harness.runtime, in, out, err, presentation).exit_code ==
             0);
-    CHECK(out.str().rfind("\n❯ ", 0) == 0);
+    CHECK(out.str().rfind("❯ ", 0) == 0);
 }
 
 TEST_CASE("interactive turns retain one empty row around multiline replies", "[chat]") {
@@ -493,7 +493,7 @@ TEST_CASE("interactive turns retain one empty row around multiline replies", "[c
     presentation.capabilities.utf8 = true;
     REQUIRE(octopus::runCliChat(options, harness.runtime, in, out, err, presentation).exit_code ==
             0);
-    CHECK(out.str() == "\n❯ \n\nfirst line\nsecond line\n\n\n❯ \n\nnext\n\n\n❯ ");
+    CHECK(out.str() == "❯ \n\nfirst line\nsecond line\n\n\n❯ \n\nnext\n\n\n❯ ");
     REQUIRE(harness.compiler.conversations.size() == 2);
     CHECK(harness.compiler.conversations[0].messages.back().content == "first input\ncontinued");
 }
@@ -508,7 +508,7 @@ TEST_CASE("cancelled interactive generations separate the next input", "[chat]")
     presentation.capabilities.utf8 = true;
     REQUIRE(octopus::runCliChat(options, harness.runtime, in, out, err, presentation).exit_code ==
             0);
-    CHECK(out.str() == "\n❯ \n\n❯ \n\n❯ ");
+    CHECK(out.str() == "❯ \n\n❯ \n\n❯ ");
 }
 
 TEST_CASE("interactive PTY preserves separate block margins through multiline redraw",
@@ -592,6 +592,9 @@ TEST_CASE("interactive PTY preserves separate block margins through multiline re
         return false;
     };
     REQUIRE(read_until("❯ ", 0));
+    REQUIRE(write(master.value, "\x03", 1) == 1);
+    REQUIRE(read_until("Press again to exit", 0));
+    REQUIRE(read_until("❯ ", output.find("Press again to exit")));
     const std::string paste = "\x1b[200~one\ncontinued\x1b[201~\n";
     REQUIRE(write(master.value, paste.data(), paste.size()) == static_cast<ssize_t>(paste.size()));
     REQUIRE(read_until("first\r\nsecond", 0));
@@ -599,7 +602,12 @@ TEST_CASE("interactive PTY preserves separate block margins through multiline re
     REQUIRE(write(master.value, "two\n", 4) == 4);
     REQUIRE(read_until("done", output.find("first\r\nsecond")));
     REQUIRE(read_until("❯ ", output.find("done")));
-    REQUIRE(write(master.value, "\x04", 1) == 1);
+    const auto final_prompt = output.rfind("❯ ");
+    REQUIRE(write(master.value, "\x03", 1) == 1);
+    const bool hint_seen = read_until("Press again to exit", final_prompt);
+    REQUIRE(hint_seen);
+    REQUIRE(read_until("❯ ", output.find("Press again to exit", final_prompt)));
+    REQUIRE(write(master.value, "\x03", 1) == 1);
     int status = 0;
     pid_t waited = 0;
     for (int i = 0; i < 100 && waited == 0; ++i) {
@@ -610,8 +618,20 @@ TEST_CASE("interactive PTY preserves separate block margins through multiline re
     child_guard.reaped = waited == child;
     REQUIRE(waited == child);
     INFO("PTY output: " << output);
+    for (const auto *sequence : {"\x1b[?2004h", "\x1b[?2004l"}) {
+        std::size_t at = 0;
+        while ((at = output.find(sequence, at)) != std::string::npos)
+            output.erase(at, std::char_traits<char>::length(sequence));
+    }
+    CHECK(output.rfind("❯ ", 0) == 0);
+    CHECK(output.find("^C\r\nPress again to exit\r\n❯ ") != std::string::npos);
+    const auto hint = output.find("Press again to exit");
+    REQUIRE(hint != std::string::npos);
+    const auto next_hint = output.find("Press again to exit", hint + 1);
+    REQUIRE(next_hint != std::string::npos);
+    CHECK(output.find("Press again to exit", next_hint + 1) == std::string::npos);
     REQUIRE(WIFEXITED(status));
     REQUIRE(WEXITSTATUS(status) == 0);
-    CHECK(output.find("\r\n\x1b[?2004l\r\n\r\nfirst\r\nsecond\r\n\r\n\r\n") != std::string::npos);
-    CHECK(output.find("\r\n\x1b[?2004l\r\n\r\ndone\r\n\r\n\r\n") != std::string::npos);
+    CHECK(output.find("\r\n\r\n\r\nfirst\r\nsecond\r\n\r\n\r\n") != std::string::npos);
+    CHECK(output.find("\r\n\r\n\r\ndone\r\n\r\n\r\n") != std::string::npos);
 }

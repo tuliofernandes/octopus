@@ -279,11 +279,15 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         return requester.request(approval, token);
     });
     bool previous_input_cancelled = false;
+    bool first_input = true;
+    bool after_cancel_hint = false;
     while (true) {
-        if (interactive_session)
+        if (interactive_session && !first_input && !after_cancel_hint)
             out << '\n';
+        first_input = false;
+        after_cancel_hint = false;
         const auto input = input_editor.read();
-        if (interactive_session && input.status != InputEditorStatus::EndOfFile)
+        if (interactive_session && input.status == InputEditorStatus::Submitted)
             out << '\n';
         if (input.status == InputEditorStatus::EndOfFile) {
             return result;
@@ -293,6 +297,10 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
                 return result;
             }
             previous_input_cancelled = true;
+            if (interactive_session) {
+                out << "Press again to exit\n";
+                after_cancel_hint = true;
+            }
             continue;
         }
         previous_input_cancelled = false;
