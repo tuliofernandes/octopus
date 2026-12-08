@@ -37,6 +37,36 @@ class FixtureHttp final : public octopus::tool::web_search::HttpTransport {
     bool failure_;
 };
 
+class HybridBackend final : public octopus::llm::InferenceBackend {
+  public:
+    HybridBackend(octopus::llm::InferenceBackend &inner, std::string mode)
+        : inner_(inner), mode_(std::move(mode)) {}
+
+    octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &prompt,
+                                           const octopus::llm::GenerationOptions &options,
+                                           const octopus::llm::CancellationToken *cancel,
+                                           octopus::llm::CompletionSink *sink) override {
+        if (mode_ == "budget" && scripted_ < 2) {
+            const auto query =
+                scripted_++ == 0 ? "Aster project announcement" : "Aster project details";
+            return octopus::llm::InferenceResult::success(
+                {std::string("<tool_call>\n<function=web.search>\n<parameter=query>\n") + query +
+                     "\n</parameter>\n</function>\n</tool_call>",
+                 octopus::llm::FinishReason::EndOfGeneration, 0});
+        }
+        if (mode_ == "budget-local" && scripted_++ < 8)
+            return octopus::llm::InferenceResult::success(
+                {"<tool_call>\n<function=misc.hello_world>\n</function>\n</tool_call>",
+                 octopus::llm::FinishReason::EndOfGeneration, 0});
+        return inner_.generate(prompt, options, cancel, sink);
+    }
+
+  private:
+    octopus::llm::InferenceBackend &inner_;
+    std::string mode_;
+    int scripted_ = 0;
+};
+
 class Recorder final : public octopus::llm::PromptCompiler {
   public:
     Recorder(const octopus::llm::PromptCompiler &inner, const llama_vocab *vocab)
@@ -49,7 +79,9 @@ class Recorder final : public octopus::llm::PromptCompiler {
             const auto &text = result.value().text;
             const auto count = llama_tokenize(
                 vocab_, text.data(), static_cast<int32_t>(text.size()), nullptr, 0, true, true);
-            prompts.push_back({{"text", text}, {"tokens", count < 0 ? -count : count}});
+            prompts.push_back({{"text", text},
+                               {"tokens", count < 0 ? -count : count},
+                               {"tools_count", conversation.tools.size()}});
         }
         return result;
     }
@@ -65,11 +97,13 @@ class Recorder final : public octopus::llm::PromptCompiler {
 
 int main(int argc, char **argv) {
     if (argc != 4) {
-        std::cerr << "usage: web_search_probe MODEL TOOL_ROOT news-pt|failure|stable\n";
+        std::cerr << "usage: web_search_probe MODEL TOOL_ROOT "
+                     "news-pt|failure|stable|budget|budget-local\n";
         return 2;
     }
     const std::string name = argv[3];
-    if (name != "news-pt" && name != "failure" && name != "stable")
+    if (name != "news-pt" && name != "failure" && name != "stable" && name != "budget" &&
+        name != "budget-local")
         return 2;
     auto params = llama_model_default_params();
     params.vocab_only = true;
@@ -83,7 +117,8 @@ int main(int argc, char **argv) {
     Recorder compiler(qwen.modelIntegration().compiler(), llama_model_get_vocab(vocabulary.get()));
     octopus::llm::ModelIntegration model(qwen.modelIntegration().capabilities(), compiler,
                                          qwen.modelIntegration().parser());
-    octopus::llm::Runtime llm(model, backend);
+    HybridBackend hybrid(backend, name);
+    octopus::llm::Runtime llm(model, hybrid);
     FixtureHttp http(name == "failure");
     octopus::tool::web_search::DuckDuckGoLite engine(http, [] { return "2026-12-05T12:00:00Z"; });
     octopus::tool::Registry registry;
@@ -92,9 +127,12 @@ int main(int argc, char **argv) {
              {"misc", "hello_world"}, {"os", "exec"}, {"web", "search"}}) {
         auto definition = octopus::tool::loadManifest(argv[2], identity.first, identity.second);
         const bool web = definition.identity() == "web.search";
-        if (!registry.add(definition, [&, web](const auto &args, const auto *cancel) {
+        const bool hello = definition.identity() == "misc.hello_world";
+        if (!registry.add(definition, [&, web, hello](const auto &args, const auto *cancel) {
                 if (!web) {
                     ++local_calls;
+                    if (name == "budget-local" && hello)
+                        return octopus::tool::Outcome::success("Hello, world! Random number 31415");
                     return octopus::tool::Outcome::failure(octopus::tool::DomainError::make(
                         "fixture_disabled", "Synthetic fixture: local execution disabled"));
                 }
@@ -110,10 +148,11 @@ int main(int argc, char **argv) {
     auto base = octopus::makeConversationRequest(options, {});
     octopus::chat::Runtime chat(llm, registry, executor, base, 8,
                                 [] { return "2026-12-05T12:00:00Z"; });
-    const std::string prompt = name == "news-pt"
+    const std::string prompt = name == "news-pt" || name == "budget"
                                    ? "Quais as últimas notícias da Aster Research Collective?"
-                               : name == "failure" ? "Who leads the Aster Research Collective?"
-                                                   : "Explain binary search briefly.";
+                               : name == "failure"      ? "Who leads the Aster Research Collective?"
+                               : name == "budget-local" ? "Summarize the observed local output."
+                                                        : "Explain binary search briefly.";
     nlohmann::json traces = nlohmann::json::array();
     int generated = 0;
     const auto start = std::chrono::steady_clock::now();
@@ -130,6 +169,9 @@ int main(int argc, char **argv) {
                 generated += completion.value().generated_tokens;
         });
     std::cout << nlohmann::json{{"case", name},
+                                {"scripted_initial_calls", name == "budget"         ? 2
+                                                           : name == "budget-local" ? 8
+                                                                                    : 0},
                                 {"prompt", prompt},
                                 {"search_executions", searches},
                                 {"fake_http_requests", http.requests},

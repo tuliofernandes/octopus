@@ -5,13 +5,16 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <curl/curl.h>
 #include <libxml/HTMLparser.h>
 #include <libxml/tree.h>
 #include <limits>
 #include <memory>
+#include <random>
 #include <set>
 #include <string_view>
+#include <thread>
 
 namespace octopus::tool::web_search {
 namespace {
@@ -99,6 +102,25 @@ std::optional<std::string> unescape(const std::string &input) {
         i += 2;
     }
     return result;
+}
+
+std::string urlEncode(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() * 3);
+    constexpr char hex[] = "0123456789ABCDEF";
+    for (unsigned char c : input) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else if (c == ' ') {
+            out.push_back('+');
+        } else {
+            out.push_back('%');
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 0x0F]);
+        }
+    }
+    return out;
 }
 
 std::optional<std::string> destination(std::string href) {
@@ -303,12 +325,28 @@ std::chrono::steady_clock::time_point deadline(std::chrono::steady_clock::time_p
     return now + std::chrono::seconds(seconds);
 }
 
+bool sleepWithCancel(std::chrono::milliseconds duration, const core::CancellationToken *cancel) {
+    const auto end = std::chrono::steady_clock::now() + duration;
+    while (std::chrono::steady_clock::now() < end) {
+        if (cancel && cancel->isCancellationRequested())
+            return false;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            end - std::chrono::steady_clock::now());
+        if (remaining <= std::chrono::milliseconds::zero())
+            break;
+        std::this_thread::sleep_for(std::min(remaining, std::chrono::milliseconds(50)));
+    }
+    return !(cancel && cancel->isCancellationRequested());
+}
+
 } /* namespace */
 
-DuckDuckGoLite::DuckDuckGoLite(HttpTransport &http, Clock clock, SteadyClock steady, WallClock wall)
+DuckDuckGoLite::DuckDuckGoLite(HttpTransport &http, Clock clock, SteadyClock steady, WallClock wall,
+                               Sleeper sleeper)
     : http_(http), clock_(clock ? std::move(clock) : Clock(utcNow)),
       steady_(steady ? std::move(steady) : SteadyClock(std::chrono::steady_clock::now)),
-      wall_(wall ? std::move(wall) : WallClock(std::chrono::system_clock::now)) {}
+      wall_(wall ? std::move(wall) : WallClock(std::chrono::system_clock::now)),
+      sleeper_(sleeper ? std::move(sleeper) : Sleeper(sleepWithCancel)) {}
 
 SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
                                       const core::CancellationToken *cancel) {
@@ -337,8 +375,10 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         result.detail = std::move(unsupported);
         return result;
     }
+
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto now = steady_();
+    auto now = steady_();
+
     if (suspended_) {
         auto result = SearchResponse::failure(SearchFailure::ProviderRejected);
         result.detail = "Search origin suspended; http_attempts=0";
@@ -356,25 +396,61 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
                         "; http_attempts=0";
         return result;
     }
-    HttpRequest call{kEndpoint,
-                     {{"q", request.query}},
-                     {{"Accept", "text/html"}, {"User-Agent", "Octopus/1.0"}}};
+
+    /* Pacing com jitter (2.5s a 4.5s) para evitar rajadas detectadas como bot */
+    if (last_request_time_) {
+        std::uniform_int_distribution<int> jitter_dist(2500, 4500);
+        const auto min_gap = std::chrono::milliseconds(jitter_dist(rng_));
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - *last_request_time_);
+        if (elapsed < min_gap) {
+            if (!sleeper_(min_gap - elapsed, cancel)) {
+                SearchResponse result;
+                result.cancelled = true;
+                return result;
+            }
+        }
+    }
+
+    /* Headers coerentes com navegação GET de um navegador real (sem Origin) */
+    HttpRequest call{
+        kEndpoint,
+        {{"q", request.query}},
+        {{"User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
+                        "Gecko) Chrome/131.0.0.0 Safari/537.36"},
+         {"Accept",
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"},
+         {"Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"},
+         {"Referer", last_referer_},
+         {"Upgrade-Insecure-Requests", "1"},
+         {"Sec-Fetch-Dest", "document"},
+         {"Sec-Fetch-Mode", "navigate"},
+         {"Sec-Fetch-Site", "same-origin"},
+         {"Sec-Fetch-User", "?1"},
+         {"Sec-CH-UA",
+          "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\""},
+         {"Sec-CH-UA-Mobile", "?0"},
+         {"Sec-CH-UA-Platform", "\"Windows\""}}};
     if (request.time_range)
         call.query.emplace_back("df", *request.time_range == "day"     ? "d"
                                       : *request.time_range == "week"  ? "w"
                                       : *request.time_range == "month" ? "m"
                                                                        : "y");
+
     HttpResponse http;
     try {
         http = http_.get(call, cancel);
     } catch (...) {
         http.error = "network_error";
     }
+    last_request_time_ = steady_();
+
     if (http.cancelled || (cancel && cancel->isCancellationRequested())) {
         SearchResponse result;
         result.cancelled = true;
         return result;
     }
+
     SearchResponse result;
     if (!http.error.empty()) {
         result = SearchResponse::failure(http.error == "timeout" ? SearchFailure::Timeout
@@ -382,7 +458,9 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
                                              ? SearchFailure::ResponseTooLarge
                                              : SearchFailure::NetworkError);
     } else if (http.status != 200) {
-        result = SearchResponse::failure(http.status == 429   ? SearchFailure::RateLimited
+        /* HTTP 202 (Accepted) é o soft-block/challenge do DDG: trata como RateLimited, não suspensão permanente */
+        result = SearchResponse::failure((http.status == 429 || http.status == 202)
+                                             ? SearchFailure::RateLimited
                                          : http.status >= 500 ? SearchFailure::ProviderUnavailable
                                                               : SearchFailure::ProviderRejected);
     } else if (http.body.size() > 256 * 1024) {
@@ -392,10 +470,17 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         if (request.time_range && result.error == SearchFailure::None)
             result.recency_basis = RecencyBasis::Upstream;
     }
+
     if (result.error == SearchFailure::None) {
         failures_ = 0;
+        /* Atualiza o Referer para simular navegação contínua na página de resultados */
+        last_referer_ = std::string(kEndpoint) + "?q=" + urlEncode(request.query);
         return result;
     }
+
+    /* Se caiu em challenge/202, reseta o Referer para a home do Lite na próxima tentativa */
+    last_referer_ = "https://lite.duckduckgo.com/";
+
     result.http_status = http.status;
     result.detail = (http.status ? "HTTP " + std::to_string(http.status) + "; " : "") +
                     "origin=" + kOrigin + "; http_attempts=1";

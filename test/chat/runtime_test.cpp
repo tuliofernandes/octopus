@@ -195,12 +195,12 @@ TEST_CASE("chat stops repeated tool calls at the configured round limit") {
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {}, 1);
     auto result = chat.turn("call", nullptr);
-    CHECK_FALSE(result.hasValue());
-    CHECK(result.status == octopus::chat::TurnStatus::InterruptedBudget);
-    CHECK(result.error().find("limit") != std::string::npos);
+    REQUIRE(result.hasValue());
+    CHECK(result.status == octopus::chat::TurnStatus::Completed);
+    CHECK(result.value().response.text.find("limit") != std::string::npos);
     CHECK(executions == 1);
     CHECK(backend.calls == 2);
-    CHECK(chat.history().messages.size() == 3);
+    CHECK(chat.history().messages.size() == 4);
 }
 
 TEST_CASE("chat preserves completed results and cancels later calls") {
@@ -1014,19 +1014,20 @@ TEST_CASE("CLI recovers from a tool round limit and accepts the next question") 
     CHECK(result.exit_code == 0);
     CHECK(executions == 1);
     CHECK(backend.calls == 3);
-    CHECK(errors.str().find("tool round limit reached") != std::string::npos);
+    CHECK(errors.str().empty());
+    CHECK(output.str().find("tool round limit") != std::string::npos);
     CHECK(output.str().find("second answer") != std::string::npos);
     const auto &history = chat.history().messages;
-    REQUIRE(history.size() == 5);
+    REQUIRE(history.size() == 6);
     CHECK(history[1].tool_calls.size() == 1);
     CHECK(history[1].tool_calls[0].id == history[2].tool_call_id);
-    CHECK(history[3].content == "second question");
+    CHECK(history[4].content == "second question");
     REQUIRE(compiler.requests.size() == 3);
-    REQUIRE(compiler.requests[2].messages.size() == 4);
+    REQUIRE(compiler.requests[2].messages.size() == 5);
     CHECK(compiler.requests[2].messages[1].tool_calls[0].id ==
           compiler.requests[2].messages[2].tool_call_id);
     CHECK(compiler.requests[2].messages[2].content == history[2].content);
-    CHECK(compiler.requests[2].messages[3].content == "second question");
+    CHECK(compiler.requests[2].messages[4].content == "second question");
 }
 
 TEST_CASE("CLI recovers from malformed assistant tool protocol") {
@@ -1140,10 +1141,11 @@ TEST_CASE("safe replay bounds repeated synthetic package inspection and preserve
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {});
     auto interrupted = chat.turn("inspect", nullptr);
-    CHECK(interrupted.status == octopus::chat::TurnStatus::InterruptedBudget);
+    CHECK(interrupted.status == octopus::chat::TurnStatus::Completed);
+    CHECK(interrupted.value().response.text.find("screenfetch") != std::string::npos);
     CHECK(executions == 8);
     CHECK(backend.calls == 9);
-    REQUIRE(chat.history().messages.size() == 17);
+    REQUIRE(chat.history().messages.size() == 18);
     for (std::size_t i = 0; i < 8; ++i) {
         const auto &call = chat.history().messages[1 + i * 2].tool_calls[0];
         const auto &result = chat.history().messages[2 + i * 2];
@@ -1244,9 +1246,9 @@ TEST_CASE("round budget counts a batch once and rejects the next batch") {
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {}, 1);
     auto result = chat.turn("first", nullptr);
-    CHECK(result.status == octopus::chat::TurnStatus::InterruptedBudget);
+    CHECK(result.status == octopus::chat::TurnStatus::Completed);
     CHECK(calls == 2);
-    REQUIRE(chat.history().messages.size() == 4);
+    REQUIRE(chat.history().messages.size() == 5);
     CHECK(chat.history().messages[1].tool_calls[0].id == chat.history().messages[2].tool_call_id);
     CHECK(chat.history().messages[1].tool_calls[1].id == chat.history().messages[3].tool_call_id);
 }
@@ -1596,4 +1598,341 @@ TEST_CASE("oversized web response terminates the turn without shell substitution
     REQUIRE(chat.turn("question", nullptr));
     CHECK(shell == 0);
     CHECK(compiler.requests.size() == 1);
+}
+
+TEST_CASE("exhausted web budget requests one tool-free conclusion and contains insistence",
+          "[web.search]") {
+    struct SearchParser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "first" || raw.text == "second" || raw.text == "insist")
+                return octopus::llm::ParseResult::success(
+                    {"",
+                     {{"", "web.search", {{"query", raw.text}}},
+                      {"", "os.exec", {{"command", "curl example.org"}}}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    struct Sequence : octopus::llm::InferenceBackend {
+        int calls = 0;
+
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            const char *text = calls == 0 ? "first" : calls == 1 ? "second" : "insist";
+            ++calls;
+            return octopus::llm::InferenceResult::success(
+                {text, octopus::llm::FinishReason::Stop, 1});
+        }
+    } backend;
+
+    Compiler compiler;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int web = 0, shell = 0;
+    REQUIRE(registry.add(
+        {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
+        [&](const auto &, const auto *) {
+            ++web;
+            return octopus::tool::Outcome::success(nlohmann::json{
+                {"results",
+                 {{{"title", "Source"},
+                   {"url", "https://example.org/source"},
+                   {"snippets", {web <= 2 ? "Verified passage" : "Next turn passage"}}},
+                  {{"title", "Second"}, {"url", "https://example.org/second"}},
+                  {{"title", "Third"}, {"url", "https://example.org/third"}}}}});
+        }));
+    REQUIRE(registry.add({"os", "exec", "exec", {{"type", "object"}}, {}, {{"type", "object"}}},
+                         [&](const auto &, const auto *) {
+                             ++shell;
+                             return octopus::tool::Outcome::success(nlohmann::json::object());
+                         }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+    const auto result = chat.turn("question", nullptr);
+    REQUIRE(result);
+    CHECK(result.status == octopus::chat::TurnStatus::Completed);
+    CHECK(web == 2);
+    CHECK(backend.calls == 3);
+    REQUIRE(compiler.requests.size() == 3);
+    CHECK(compiler.requests.back().tools.empty());
+    CHECK(result.value().response.text.find("Verified passage") != std::string::npos);
+    CHECK(result.value().response.text.find("https://example.org/source") != std::string::npos);
+    CHECK(result.value().response.text.find("budget") != std::string::npos);
+    CHECK(result.value().response.text.find("https://example.org/second") != std::string::npos);
+    CHECK(result.value().response.text.find("https://example.org/third") == std::string::npos);
+    CHECK(shell == 1);
+    CHECK(compiler.requests.back().messages.front().role == octopus::llm::Role::Developer);
+    CHECK(compiler.requests.back().messages.front().content.find("Do not call tools") !=
+          std::string::npos);
+    for (const auto &message : chat.history().messages)
+        CHECK(message.content.find("The local tool budget for this turn") == std::string::npos);
+    const auto &history = chat.history().messages;
+    REQUIRE(history.size() == 8);
+    CHECK(history[1].tool_calls[0].id == history[2].tool_call_id);
+    CHECK(history[1].tool_calls[1].id == history[3].tool_call_id);
+    CHECK(history[4].tool_calls[0].id == history[5].tool_call_id);
+    CHECK(history[4].tool_calls[1].id == history[6].tool_call_id);
+    backend.calls = 0;
+    const auto next = chat.turn("next", nullptr);
+    REQUIRE(next);
+    CHECK(next.value().response.text.find("Next turn passage") != std::string::npos);
+    CHECK(next.value().response.text.find("Verified passage") == std::string::npos);
+    CHECK(web == 4);
+    CHECK(shell == 2);
+    CHECK(compiler.requests[3].messages.front().content.find("remaining=2") != std::string::npos);
+}
+
+TEST_CASE("exhausted general rounds conclude once without executing further tools",
+          "[tool.budget]") {
+    struct RepeatBackend : octopus::llm::InferenceBackend {
+        int calls = 0;
+
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            ++calls;
+            return octopus::llm::InferenceResult::success(
+                {"call", octopus::llm::FinishReason::Stop, 1});
+        }
+    } backend;
+
+    Compiler compiler;
+    Parser parser;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int executed = 0;
+    REQUIRE(registry.add({"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+                         [&](const auto &, const auto *) {
+                             ++executed;
+                             return octopus::tool::Outcome::success("Useful observed result");
+                         }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {}, 2);
+    auto result = chat.turn("question", nullptr);
+    REQUIRE(result);
+    CHECK(result.status == octopus::chat::TurnStatus::Completed);
+    CHECK(executed == 2);
+    CHECK(backend.calls == 3);
+    REQUIRE(compiler.requests.size() == 3);
+    CHECK(compiler.requests.back().tools.empty());
+    CHECK(result.value().response.text.find("Useful observed result") != std::string::npos);
+    CHECK(result.value().response.text.find("limit") != std::string::npos);
+}
+
+TEST_CASE("tool-free finalization preserves cancellation and rejects whitespace", "[tool.budget]") {
+    struct Token : octopus::core::CancellationToken {
+        bool requested = false;
+
+        bool isCancellationRequested() const noexcept override { return requested; }
+    } token;
+
+    struct Program : octopus::llm::InferenceBackend {
+        Token &token;
+        bool cancel;
+        int calls = 0;
+
+        Program(Token &token, bool cancel) : token(token), cancel(cancel) {}
+
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            if (calls++ == 0)
+                return octopus::llm::InferenceResult::success(
+                    {"call", octopus::llm::FinishReason::Stop, 0});
+            if (cancel)
+                token.requested = true;
+            return octopus::llm::InferenceResult::success(
+                {cancel ? "invalid" : " \n\t", octopus::llm::FinishReason::Stop, 0});
+        }
+    };
+
+    struct ResponseParser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "invalid")
+                return octopus::llm::ParseResult::failure("invalid protocol");
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "misc.hello", nlohmann::json::object()}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    for (bool cancel : {true, false}) {
+        token.requested = false;
+        Program backend(token, cancel);
+        Compiler compiler;
+        octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+        octopus::llm::Runtime llm(model, backend);
+        octopus::tool::Registry registry;
+        REQUIRE(
+            registry.add({"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+                         [](const auto &, const auto *) {
+                             return octopus::tool::Outcome::success("evidence");
+                         }));
+        octopus::tool::AllowAllSecurityPolicy policy;
+        octopus::tool::Executor executor(registry, policy);
+        octopus::chat::Runtime chat(llm, registry, executor, {}, 1);
+        const auto result = chat.turn("question", &token);
+        if (cancel) {
+            CHECK(result.status == octopus::chat::TurnStatus::Cancelled);
+            REQUIRE(result);
+            CHECK(result.value().finish_reason == octopus::llm::FinishReason::Cancelled);
+        } else {
+            CHECK(result.status == octopus::chat::TurnStatus::Completed);
+            REQUIRE(result);
+            CHECK(result.value().response.text.find("evidence") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("budget fallback keeps a bounded diagnostic for failed tools", "[tool.budget]") {
+    struct Repeat : octopus::llm::InferenceBackend {
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            return octopus::llm::InferenceResult::success(
+                {"call", octopus::llm::FinishReason::Stop, 0});
+        }
+    } backend;
+
+    Compiler compiler;
+    Parser parser;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    REQUIRE(registry.add({"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "object"}}},
+                         [](const auto &, const auto *) {
+                             return octopus::tool::Outcome::failure(
+                                 octopus::tool::DomainError::make(
+                                     "command_failed", "Command failed", "private details"));
+                         }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {}, 1);
+    const auto result = chat.turn("question", nullptr);
+    REQUIRE(result);
+    CHECK(result.value().response.text.find("command_failed") != std::string::npos);
+    CHECK(result.value().response.text.find("Command failed") != std::string::npos);
+    CHECK(result.value().response.text.find("private details") == std::string::npos);
+}
+
+TEST_CASE("finalization handles protocol and finish reasons without hiding backend failures",
+          "[tool.budget]") {
+    struct ResponseParser : octopus::llm::AssistantResponseParser {
+        octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
+            if (raw.text == "invalid")
+                return octopus::llm::ParseResult::failure("invalid protocol");
+            if (raw.text == "call")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "misc.hello", nlohmann::json::object()}}});
+            return octopus::llm::ParseResult::success({raw.text});
+        }
+    } parser;
+
+    struct Backend : octopus::llm::InferenceBackend {
+        int calls = 0;
+        std::string mode;
+
+        explicit Backend(std::string value) : mode(std::move(value)) {}
+
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            if (calls++ == 0)
+                return octopus::llm::InferenceResult::success(
+                    {"call", octopus::llm::FinishReason::Stop, 0});
+            if (mode == "backend")
+                return octopus::llm::InferenceResult::failure("offline backend");
+            if (mode == "invalid")
+                return octopus::llm::InferenceResult::success(
+                    {"invalid", octopus::llm::FinishReason::Stop, 0});
+            if (mode == "cancel")
+                return octopus::llm::InferenceResult::success(
+                    {"partial", octopus::llm::FinishReason::Cancelled, 0});
+            if (mode == "max")
+                return octopus::llm::InferenceResult::success(
+                    {"truncated text", octopus::llm::FinishReason::MaxTokens, 0});
+            if (mode == "loop")
+                return octopus::llm::InferenceResult::success(
+                    {"loop text", octopus::llm::FinishReason::LoopDetected, 0});
+            return octopus::llm::InferenceResult::success(
+                {"useful final answer", octopus::llm::FinishReason::Stop, 0});
+        }
+    };
+
+    for (const auto &mode : {"backend", "invalid", "cancel", "max", "loop", "answer"}) {
+        Backend backend(mode);
+        Compiler compiler;
+        octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+        octopus::llm::Runtime llm(model, backend);
+        octopus::tool::Registry registry;
+        REQUIRE(
+            registry.add({"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+                         [](const auto &, const auto *) {
+                             return octopus::tool::Outcome::success("observed");
+                         }));
+        octopus::tool::AllowAllSecurityPolicy policy;
+        octopus::tool::Executor executor(registry, policy);
+        octopus::chat::Runtime chat(llm, registry, executor, {}, 1);
+        const auto result = chat.turn("question", nullptr);
+        INFO(mode);
+        REQUIRE(compiler.requests.size() == 2);
+        CHECK(compiler.requests[1].tools.empty());
+        if (std::string(mode) == "backend") {
+            CHECK(result.status == octopus::chat::TurnStatus::InfrastructureFailure);
+            CHECK(result.error() == "offline backend");
+        } else if (std::string(mode) == "cancel") {
+            CHECK(result.status == octopus::chat::TurnStatus::Cancelled);
+        } else {
+            REQUIRE(result);
+            CHECK(result.status == octopus::chat::TurnStatus::Completed);
+            if (std::string(mode) == "answer")
+                CHECK(result.value().response.text == "useful final answer");
+            else
+                CHECK(result.value().response.text.find("observed") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("budget fallback bounds and safely renders untrusted tool output", "[tool.budget]") {
+    struct Repeat : octopus::llm::InferenceBackend {
+        octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &,
+                                               const octopus::llm::GenerationOptions &,
+                                               const octopus::llm::CancellationToken *,
+                                               octopus::llm::CompletionSink *) override {
+            return octopus::llm::InferenceResult::success(
+                {"call", octopus::llm::FinishReason::Stop, 0});
+        }
+    } backend;
+
+    Compiler compiler;
+    Parser parser;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    std::string long_output = std::string(398, 'a') + "é" + std::string(200000, 'x');
+    long_output[10] = '\x1b';
+    REQUIRE(registry.add(
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+        [&](const auto &, const auto *) { return octopus::tool::Outcome::success(long_output); }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {}, 1);
+    const auto result = chat.turn("question", nullptr);
+    REQUIRE(result);
+    const auto &text = result.value().response.text;
+    CHECK(text.size() < 1000);
+    CHECK(text.find('\x1b') == std::string::npos);
+    CHECK(text.find("…") != std::string::npos);
+    CHECK_NOTHROW(nlohmann::json(text).dump());
 }

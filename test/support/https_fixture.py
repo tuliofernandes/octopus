@@ -16,6 +16,14 @@ import urllib.parse
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def setup(self):
+        super().setup()
+        with self.server.connection_lock:
+            self.connection_id = self.server.next_connection_id
+            self.server.next_connection_id += 1
+
     def log_message(self, *_args):
         pass
 
@@ -23,16 +31,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
         request = urllib.parse.urlsplit(self.path)
         path = request.path
         lite = path in ("/lite", "/lite/")
+        accept = self.headers.get("Accept", "")
+        user_agent = self.headers.get("User-Agent", "")
+        expected_headers = (
+            accept.startswith("text/html")
+            and (user_agent == "Octopus/1.0" or user_agent.startswith("Mozilla/"))
+        ) if lite else (
+            accept == "application/json, text/html;q=0.9"
+            and self.headers.get("Accept-Language") == "en"
+            and user_agent == "Octopus/1.0"
+        )
         if (
-            self.headers.get("Accept") != ("text/html" if lite else "application/json, text/html;q=0.9")
-            or (not lite and self.headers.get("Accept-Language") != "en")
-            or self.headers.get("User-Agent") != "Octopus/1.0"
+            not expected_headers
             or self.headers.get("Authorization") is not None
             or int(self.headers.get("Content-Length", "0")) != 0
         ):
             self.send_response(400)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if path in ("/state/set-cookie", "/state/echo", "/state/202", "/state/429"):
+            status = 202 if path == "/state/202" else 429 if path == "/state/429" else 200
+            body = json.dumps({
+                "cookie": self.headers.get("Cookie", ""),
+                "connection_id": self.connection_id,
+                "user_agent": user_agent,
+                "accept": accept,
+                "accept_language": self.headers.get("Accept-Language", ""),
+                "referer": self.headers.get("Referer", ""),
+            }).encode("utf-8")
+            self.send_response(status)
+            if path != "/state/echo":
+                self.send_header("Set-Cookie", "session=private; Path=/; Secure; HttpOnly")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                pass
             return
         if path == "/delay":
             time.sleep(3)
@@ -107,6 +144,8 @@ def main():
         context.load_cert_chain(cert, key)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
+        server.connection_lock = threading.Lock()
+        server.next_connection_id = 1
         server.socket = context.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

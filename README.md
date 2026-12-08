@@ -89,13 +89,14 @@ at the revision pinned in `CMakeLists.txt`.
 
 ## Models
 
-Qwen3.5 is the default model, verified on the local AMD Vulkan configuration
-(RX 7800 XT via Mesa RADV).
+Qwen3.5 is the default model; the configured local artifact is
+`models/Qwen3.5-9B-Q8_0.gguf`. Earlier AMD Vulkan and CPU verification used the
+4B artifact below; it does not establish verification of the 9B artifact.
 CPU short requests are operational; the CPU long-context promotion gate exceeded
 its time limit. See the [Qwen3.5 notes](src/models/alibaba/qwen3_5/README.md)
 for template, capability, and verification details.
 
-Download the exact approved Qwen3.5 artifact with:
+The previously verified 4B artifact can be downloaded for explicit probes with:
 
 ```bash
 hf download unsloth/Qwen3.5-4B-GGUF Qwen3.5-4B-Q4_K_M.gguf \
@@ -105,11 +106,11 @@ echo "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4  models/Q
   | sha256sum -c -
 ```
 
-The file is 2,740,937,888 bytes. Its base model license is Apache-2.0. Model
+That 4B file is 2,740,937,888 bytes. Its base model license is Apache-2.0. Model
 weights remain separately licensed local artifacts and are ignored by Git; do
 not package or commit them.
 
-In historical HIP verification on this host, Qwen's short requests used about 2.9 GiB peak RSS and
+In historical HIP verification on this host, 4B short requests used about 2.9 GiB peak RSS and
 about 3.0 GiB additional RX 7800 XT VRAM; CPU fallback used about 4.0 GiB peak
 RSS and was much slower. Leave headroom beyond these measurements. No projector
 is needed for this text-only phase.
@@ -220,7 +221,7 @@ runtime backend selector.
 ## Web search
 
 Interactive chat uses DuckDuckGo Lite for `web.search`: one HTTPS GET to
-`https://lite.duckduckgo.com/lite/` with an identifiable Octopus user agent.
+`https://lite.duckduckgo.com/lite/` with browser-like request headers.
 Queries and filters are sent to that service. No API key, browser execution,
 proxy rotation, automatic retry, fallback, result-page fetch or pagination is
 used. Availability and automation limits are controlled by the service; this
@@ -246,19 +247,26 @@ An explicit no-results page yields an empty success; unknown layouts are errors.
 HTML changes, ad markup, and model interpretation remain limitations: a valid URL
 is not proof a passage supports every claim.
 
-The registry owns search state across turns. After 429, 503, timeout or network
+The registry owns search state across turns. Successful queries update the
+owner-local referer. Requests are paced with 2.5–4.5 seconds of jitter between
+requests; waiting observes cancellation. Cookies and reusable connections stay
+in memory per transport and are discarded after 202 or 429. After 202, 429,
+503, timeout or network
 failure, later requests wait for a monotonic cooldown; default fallback is 60 s,
 increasing on repeated failures up to 3600 s, while a longer valid Retry-After
 is respected. Challenge, invalid response or oversized response suspend search
 for that registry lifetime. No request is retried automatically; restarting the
 process discards local state but does not change the operator's limits. The chat
-budget remains two search proposals per turn and eight tool rounds. Terminal
+budget remains two search proposals per turn and eight tool rounds. Once the
+search budget is used, remaining calls in that batch are blocked and chat
+requests a tool-free answer; the next turn resets the budget. Terminal
 service failures finish the turn with a clear explanation; later search/shell
 proposals in the same batch are blocked, including unrelated shell actions in
 that batch. A later turn uses the normal per-call shell approval.
 
 The module uses libcurl and a private libxml2 HTML parser; TLS verification,
-5 s connection/20 s operation timeouts, cancellation, no redirect and 256 KiB
+5 s connection/20 s HTTP operation timeouts (excluding pacing), cancellation,
+no redirect and 256 KiB
 body / 16 KiB output limits remain. Debug records queries, returned evidence,
 HTTP status and cooldown; it counts transport calls rather than server receipt.
 Native modules are trusted in-process code, not isolated extensions.
@@ -273,7 +281,9 @@ cmake --build build --target octopus_web_search_probe octopus_web_search_module_
 ```
 
 The model probe uses fake HTTP HTML and disables all local tool handlers; its
-cases are `news-pt`, `failure`, and `stable`. It records calls, outputs, prompt
+cases are `news-pt`, `failure`, and `stable`. `budget` and `budget-local`
+script two search calls or eight local calls respectively, then use the real model
+for a tool-free conclusion. It records calls, outputs, prompt
 tokens and timing, without contacting the service or executing commands. The
 separate `octopus_web_search_module_probe TOOL_ROOT JSON_ARGUMENTS` makes a real
 request and is opt-in. CTest uses synthetic HTTPS fixtures and never queries the
@@ -415,10 +425,15 @@ identifier syntax and may not repeat. This policy assumes trusted in-process
 modules declare their capabilities correctly: it is not a sandbox and shell
 approval permits everything the command can do as the user. `AllowAllSecurityPolicy`
 remains available for explicit embedding and tests. Interactive chat executes
-calls serially with at most eight tool rounds per turn. If the round limit is reached or the model emits an
-invalid response, chat reports the interruption and accepts another question.
-Previously executed calls and their correlated results remain in the session;
-the rejected proposal is not executed. Compilation or inference failures remain
+calls serially with at most eight tool rounds per turn; a batch counts as one
+round. At the local round or search limit, chat requests one final generation
+without tools, using the results already observed. No further tools execute. If
+that generation is unusable, chat reports the local limit and bounded excerpts
+or error messages without inventing a synthesis. The final generation can make
+nine generations total, but never a ninth tool round. This does not prevent the
+model from planning poorly or guarantee that its answer is accurate. Invalid
+responses outside finalization remain interruptions. Executed calls and their
+correlated results remain in the session. Compilation or inference failures remain
 fatal to the CLI session. One-shot `ask` does not use tools and retains its
 existing failure behavior. Tool result serialization replaces invalid UTF-8 in
 output with the replacement character; valid results are preserved. Native

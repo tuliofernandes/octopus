@@ -1,4 +1,4 @@
-# Qwen3.5-4B
+# Qwen3.5
 
 This directory adapts Qwen3.5 to Octopus's model-neutral prompt, capability,
 and response contracts.
@@ -8,16 +8,16 @@ and response contracts.
 | Item | Value |
 | --- | --- |
 | CLI selection | `--model qwen35` before the mode |
-| Local artifact | `./models/Qwen3.5-4B-Q4_K_M.gguf` |
-| Approved source | `unsloth/Qwen3.5-4B-GGUF` at `720bb031aae5488eae5d6a78768e6d826662b2ae` |
-| Artifact identity | 2,740,937,888 bytes; SHA-256 `00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4` |
+| Local artifact | `./models/Qwen3.5-9B-Q8_0.gguf` |
+| Previously verified 4B source | `unsloth/Qwen3.5-4B-GGUF` at `720bb031aae5488eae5d6a78768e6d826662b2ae` |
+| Previously verified 4B identity | 2,740,937,888 bytes; SHA-256 `00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4` |
 | Default | Yes |
-| Verified runtime | Linux CPU for short requests; AMD Vulkan/RADV for a prompt and POSIX tool call; historical HIP/RDNA3 including long-context probes |
+| Verified runtime | Previous 4B: Linux CPU short requests; AMD Vulkan/RADV and historical HIP/RDNA3. The current 9B default has not been covered by those checks. |
 
 ## Template contract
 
 - The GGUF's `tokenizer.chat_template` is rendered by pinned `llama-common`
-  Jinja. Its approved SHA-256 is
+  Jinja. The previously verified 4B template SHA-256 is
   `7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67`.
 - There is no manual or ChatML fallback. Missing, empty, or unrenderable
   metadata fails the request explicitly.

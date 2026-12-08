@@ -27,6 +27,10 @@ struct Http : HttpTransport {
     }
 };
 
+const auto no_wait = [](auto, const auto *cancel) {
+    return !cancel || !cancel->isCancellationRequested();
+};
+
 const auto clock_fixture = [] { return "2026-12-06T12:00:00Z"; };
 
 HttpRequest fixtureRequest(std::string url) {
@@ -115,7 +119,7 @@ TEST_CASE("DuckDuckGo Lite maps HTML results and rejects unsupported filters bef
         R"(<html><body><table><tr><td><a class='result-link' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa&amp;rut=redacted'>A &amp; B</a></td></tr><tr><td class='result-snippet'>Texto <b>útil</b>.</td></tr></table></body></html>)",
         {},
         false};
-    DuckDuckGoLite engine(http, [] { return "2026-12-07T21:00:00Z"; });
+    DuckDuckGoLite engine(http, [] { return "2026-12-07T21:00:00Z"; }, {}, {}, no_wait);
     auto result = engine.search(normalize({{"query", "notícias"}}), nullptr);
     REQUIRE(result.error == SearchFailure::None);
     REQUIRE(result.results.size() == 1);
@@ -150,14 +154,13 @@ TEST_CASE("Lite distinguishes empty, unknown, challenge and untrusted destinatio
     for (const auto &[body, expected] : cases) {
         Http http;
         http.response = {200, body, {}, false};
-        DuckDuckGoLite engine(http, clock_fixture);
+        DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
         CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error == expected);
     }
     Http http;
     http.response = {202, "<form id='challenge-form'></form>", {}, false};
-    DuckDuckGoLite engine(http, clock_fixture);
-    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error ==
-          SearchFailure::ProviderRejected);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
+    CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error == SearchFailure::RateLimited);
 }
 
 TEST_CASE("Lite maps weak time filters and reports every unsupported field at once",
@@ -165,7 +168,7 @@ TEST_CASE("Lite maps weak time filters and reports every unsupported field at on
     Http http;
     http.response = {
         200, "<div class='no-results__message'>No results found for x</div>", {}, false};
-    DuckDuckGoLite engine(http, clock_fixture);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     auto bad = engine.search(normalize({{"query", "x"},
                                         {"category", "news"},
                                         {"language", "pt"},
@@ -199,7 +202,7 @@ TEST_CASE("Lite bounds results and keeps distinct text without fabricated dates"
     </table>)",
                      {},
                      false};
-    DuckDuckGoLite engine(http, clock_fixture);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     const auto result = engine.search(normalize({{"query", "x"}, {"max_results", 2}}), nullptr);
     REQUIRE(result.error == SearchFailure::None);
     REQUIRE(result.results.size() == 2);
@@ -215,7 +218,8 @@ TEST_CASE("Lite respects Retry-After and no extra HTTP before deadline", "[web.s
     Http http;
     auto steady = std::chrono::steady_clock::time_point{};
     auto wall = std::chrono::system_clock::time_point{};
-    DuckDuckGoLite engine(http, clock_fixture, [&] { return steady; }, [&] { return wall; });
+    DuckDuckGoLite engine(
+        http, clock_fixture, [&] { return steady; }, [&] { return wall; }, no_wait);
     http.response = {429, "", "", false};
     http.response.retry_after = "120";
     CHECK(engine.search(normalize({{"query", "a"}}), nullptr).error == SearchFailure::RateLimited);
@@ -243,7 +247,7 @@ TEST_CASE("Lite marks later pages and excludes embedded script text", "[web.sear
       </table></body></html>)",
                      {},
                      false};
-    DuckDuckGoLite engine(http, clock_fixture);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
     REQUIRE(result.error == SearchFailure::None);
     REQUIRE(result.results.size() == 1);
@@ -267,7 +271,7 @@ TEST_CASE("Lite does not attach discarded result snippets to prior sources", "[w
       </table>)",
                      {},
                      false};
-    DuckDuckGoLite engine(http, clock_fixture);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
     REQUIRE(result.error == SearchFailure::None);
     REQUIRE(result.results.size() == 2);
@@ -285,7 +289,8 @@ TEST_CASE("Lite handles cancellation, service retry dates and challenge suspensi
     Http http;
     auto steady = std::chrono::steady_clock::time_point{};
     auto wall = std::chrono::system_clock::time_point{};
-    DuckDuckGoLite engine(http, clock_fixture, [&] { return steady; }, [&] { return wall; });
+    DuckDuckGoLite engine(
+        http, clock_fixture, [&] { return steady; }, [&] { return wall; }, no_wait);
     CHECK(engine.search(normalize({{"query", "a"}}), &cancel).cancelled);
     CHECK(http.calls == 0);
     http.response = {503, "", "", false};
@@ -308,7 +313,7 @@ TEST_CASE("Lite handles cancellation, service retry dates and challenge suspensi
 TEST_CASE("Lite suspends oversized response without further HTTP", "[web.search.lite]") {
     Http http;
     http.response = {200, std::string(256 * 1024 + 1, 'x'), {}, false};
-    DuckDuckGoLite engine(http, clock_fixture);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     CHECK(engine.search(normalize({{"query", "x"}}), nullptr).error ==
           SearchFailure::ResponseTooLarge);
     CHECK(engine.search(normalize({{"query", "again"}}), nullptr).error ==
@@ -323,7 +328,7 @@ TEST_CASE("Lite parses minimized sanitized captured result markup", "[web.search
     REQUIRE(input);
     Http http;
     http.response = {200, std::string(std::istreambuf_iterator<char>(input), {}), {}, false};
-    DuckDuckGoLite engine(http, clock_fixture);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
     REQUIRE(result.error == SearchFailure::None);
     REQUIRE(result.results.size() == 2);
@@ -354,7 +359,7 @@ TEST_CASE("Lite adapter parses a local HTTPS transport fixture", "[web.search.ht
         }
     } transport(url, ca);
 
-    DuckDuckGoLite engine(transport, clock_fixture);
+    DuckDuckGoLite engine(transport, clock_fixture, {}, {}, no_wait);
     const auto response = engine.search(normalize({{"query", "fixture"}}), nullptr);
     REQUIRE(response.error == SearchFailure::None);
     REQUIRE(response.results.size() == 1);
@@ -376,7 +381,7 @@ TEST_CASE("Lite HTML never expands an external file entity", "[web.search.lite]"
             "'>]><html><a class='result-link' href='https://example.org/a'>&xxe;</a></html>",
         {},
         false};
-    DuckDuckGoLite engine(http, clock_fixture);
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     const auto result = engine.search(normalize({{"query", "x"}}), nullptr);
     std::remove(path);
     CHECK((result.error == SearchFailure::InvalidResponse || !result.results.empty()));
@@ -385,4 +390,101 @@ TEST_CASE("Lite HTML never expands an external file entity", "[web.search.lite]"
         for (const auto &snippet : source.snippets)
             CHECK(snippet.find(marker) == std::string::npos);
     }
+}
+
+TEST_CASE("Lite keeps navigation state private to each engine and contains 202",
+          "[web.search.lite][session]") {
+    Http first, second;
+    const std::string page =
+        "<html><div class='no-results__message'>No results found for x</div></html>";
+    first.response = {200, page, {}, false};
+    second.response = {202, "challenge", {}, false};
+    auto tick = std::chrono::steady_clock::time_point(std::chrono::hours(100));
+    const auto steady = [&] {
+        tick += std::chrono::seconds(10);
+        return tick;
+    };
+    DuckDuckGoLite a(first, clock_fixture, steady, {}, no_wait);
+    DuckDuckGoLite b(second, clock_fixture, steady, {}, no_wait);
+    REQUIRE(a.search(normalize({{"query", "private query & key"}}), nullptr).error ==
+            SearchFailure::None);
+    REQUIRE(a.search(normalize({{"query", "followup"}}), nullptr).error == SearchFailure::None);
+    const auto header = [&](const char *name) {
+        const auto it = std::find_if(first.request.headers.begin(), first.request.headers.end(),
+                                     [&](const auto &item) { return item.first == name; });
+        return it == first.request.headers.end() ? std::string{} : it->second;
+    };
+    CHECK(header("Referer") == "https://lite.duckduckgo.com/lite/?q=private+query+%26+key");
+    CHECK(header("Accept-Language").find("pt-BR") != std::string::npos);
+    CHECK(header("User-Agent").find("Mozilla/") == 0);
+    const auto blocked = b.search(normalize({{"query", "other"}}), nullptr);
+    CHECK(blocked.error == SearchFailure::RateLimited);
+    CHECK(blocked.http_status == 202);
+    const auto referer = std::find_if(second.request.headers.begin(), second.request.headers.end(),
+                                      [](const auto &header) { return header.first == "Referer"; });
+    REQUIRE(referer != second.request.headers.end());
+    CHECK(referer->second == "https://lite.duckduckgo.com/");
+    CHECK(referer->second.find("private") == std::string::npos);
+    CHECK(b.search(normalize({{"query", "other"}}), nullptr).error == SearchFailure::RateLimited);
+    CHECK(second.calls == 1);
+}
+
+TEST_CASE("HTTPS session cookies stay with their transport and reset on rate limits",
+          "[web.search.http][session]") {
+    const auto *url = std::getenv("OCTOPUS_TEST_HTTPS_URL");
+    const auto *ca = std::getenv("OCTOPUS_TEST_HTTPS_CA");
+    if (!url || !ca)
+        SKIP("Run web-search-http-fixture CTest");
+    HttpOptions options;
+    options.ca_file = ca;
+    CurlHttpTransport a(options), b(options);
+    const auto request = [&](const char *path) { return fixtureRequest(std::string(url) + path); };
+    const auto state = [](const HttpResponse &response) {
+        REQUIRE(response.error.empty());
+        return nlohmann::json::parse(response.body);
+    };
+    const auto initial = state(a.get(request("/state/set-cookie"), nullptr));
+    const auto same = state(a.get(request("/state/echo"), nullptr));
+    CHECK(same["cookie"] == "session=private");
+    CHECK(same["connection_id"] == initial["connection_id"]);
+    const auto separate = state(b.get(request("/state/echo"), nullptr));
+    CHECK(separate["cookie"] == "");
+    CHECK(separate["connection_id"] != same["connection_id"]);
+    for (const auto *path : {"/state/202", "/state/429"}) {
+        const auto before = state(a.get(request("/state/set-cookie"), nullptr));
+        CHECK(state(a.get(request("/state/echo"), nullptr))["cookie"] == "session=private");
+        CHECK(a.get(request(path), nullptr).status != 200);
+        const auto after = state(a.get(request("/state/echo"), nullptr));
+        CHECK(after["cookie"] == "");
+        CHECK(after["connection_id"] != before["connection_id"]);
+    }
+}
+
+TEST_CASE("Lite pacing respects cancellation without another request",
+          "[web.search.lite][session]") {
+    struct Token : octopus::core::CancellationToken {
+        bool stopped = false;
+
+        bool isCancellationRequested() const noexcept override { return stopped; }
+    } token;
+
+    Http http;
+    http.response = {200,
+                     "<html><div class='no-results__message'>No results found for x</div></html>",
+                     {},
+                     false};
+    const auto now = std::chrono::steady_clock::time_point{};
+    std::chrono::milliseconds waited{};
+    DuckDuckGoLite engine(
+        http, clock_fixture, [now] { return now; }, {},
+        [&](auto duration, const auto *) {
+            waited = duration;
+            token.stopped = true;
+            return false;
+        });
+    REQUIRE(engine.search(normalize({{"query", "first"}}), &token).error == SearchFailure::None);
+    CHECK(engine.search(normalize({{"query", "second"}}), &token).cancelled);
+    CHECK(waited >= std::chrono::milliseconds(2500));
+    CHECK(waited <= std::chrono::milliseconds(4500));
+    CHECK(http.calls == 1);
 }

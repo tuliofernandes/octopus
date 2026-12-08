@@ -3,6 +3,8 @@
 #include "../http.hpp"
 
 #include <cstddef>
+#include <memory>
+#include <mutex>
 
 namespace octopus::tool::web_search {
 
@@ -21,6 +23,8 @@ class CurlHttpTransport final : public HttpTransport {
 
   private:
     HttpOptions options_;
+    std::mutex mutex_;
+    std::shared_ptr<void> session_;
 };
 
 } /* namespace octopus::tool::web_search */

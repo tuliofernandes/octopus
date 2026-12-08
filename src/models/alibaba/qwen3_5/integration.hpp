@@ -4,7 +4,7 @@
 
 namespace octopus::models::alibaba::qwen3_5 {
 
-inline constexpr char kDefaultModelPath[] = "./models/Qwen3.5-4B-Q4_K_M.gguf";
+inline constexpr char kDefaultModelPath[] = "./models/Qwen3.5-9B-Q8_0.gguf";
 
 class Qwen35PromptCompiler final : public llm::PromptCompiler {
   public:

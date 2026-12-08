@@ -279,3 +279,8 @@ day
     REQUIRE(fenced);
     CHECK(fenced.value().tool_calls.empty());
 }
+
+TEST_CASE("Qwen3.5 default model identifies the configured 9B GGUF", "[qwen35]") {
+    CHECK(std::string(octopus::models::alibaba::qwen3_5::kDefaultModelPath) ==
+          "./models/Qwen3.5-9B-Q8_0.gguf");
+}

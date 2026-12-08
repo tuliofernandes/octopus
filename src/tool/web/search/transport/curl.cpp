@@ -6,6 +6,8 @@
 #include <curl/curl.h>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <vector>
 
 namespace octopus::tool::web_search {
 
@@ -101,6 +103,30 @@ std::size_t captureHeader(char *data, std::size_t size, std::size_t count, void 
     }
 }
 
+struct SessionSlot {
+    CURL *easy = nullptr;
+    CURLM *multi = nullptr;
+
+    SessionSlot() {
+        easy = curl_easy_init();
+        multi = curl_multi_init();
+        if (easy) {
+            /* Ativa cookies em memoria para manter a sessao entre chamadas */
+            curl_easy_setopt(easy, CURLOPT_COOKIEFILE, "");
+        }
+    }
+
+    ~SessionSlot() {
+        if (easy)
+            curl_easy_cleanup(easy);
+        if (multi)
+            curl_multi_cleanup(multi);
+    }
+
+    SessionSlot(const SessionSlot &) = delete;
+    SessionSlot &operator=(const SessionSlot &) = delete;
+};
+
 } /* namespace */
 
 HttpResponse CurlHttpTransport::get(const HttpRequest &request,
@@ -114,20 +140,47 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
     if (!version || !(version->features & CURL_VERSION_SSL) ||
         !(version->features & CURL_VERSION_ASYNCHDNS))
         return {0, {}, "network_error", false};
-    using Easy = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
-    using Multi = std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)>;
+
     using Headers = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
-    /**
-     * Callback and header storage must survive easy cleanup on every return path.
-     */
     Headers headers(nullptr, curl_slist_free_all);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_)
+        session_ = std::make_shared<SessionSlot>();
+    auto slot = std::static_pointer_cast<SessionSlot>(session_);
+    if (!slot || !slot->easy || !slot->multi)
+        return {0, {}, "network_error", false};
+
+    bool invalidate_session = false;
+
+    struct Cleanup {
+        std::shared_ptr<SessionSlot> &slot;
+        std::shared_ptr<void> &owner;
+        bool &invalidate;
+        bool attached = false;
+
+        ~Cleanup() {
+            if (attached)
+                curl_multi_remove_handle(slot->multi, slot->easy);
+            curl_easy_setopt(slot->easy, CURLOPT_HTTPHEADER, nullptr);
+            curl_easy_setopt(slot->easy, CURLOPT_WRITEDATA, nullptr);
+            curl_easy_setopt(slot->easy, CURLOPT_HEADERDATA, nullptr);
+            if (invalidate)
+                owner.reset();
+        }
+    };
+
+    /* curl_easy_reset limpa opcoes da requisicao anterior, mas preserva: */
+    /* 1. Cache de conexoes HTTP/2 (keep-alive) e tickets de sessao TLS */
+    /* 2. Cookies armazenados em memoria */
+    curl_easy_reset(slot->easy);
+    curl_easy_setopt(slot->easy, CURLOPT_COOKIEFILE, "");
+
     std::string url = request.url;
     Buffer buffer{{}, options_.max_body_bytes, false};
     HeaderCapture response_headers;
-    Easy easy(curl_easy_init(), curl_easy_cleanup);
-    Multi multi(curl_multi_init(), curl_multi_cleanup);
-    if (!easy || !multi)
-        return {0, {}, "network_error", false};
+    Cleanup cleanup{slot, session_, invalidate_session};
+
     for (const auto &[name, value] : request.headers) {
         const auto header = name + ": " + value;
         auto *list = curl_slist_append(headers.get(), header.c_str());
@@ -136,15 +189,16 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         headers.release();
         headers.reset(list);
     }
+
     bool first = true;
     for (const auto &[name, value] : request.query) {
         if (name.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
             value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
             return {0, {}, "network_error", false};
         std::unique_ptr<char, decltype(&curl_free)> encoded_name(
-            curl_easy_escape(easy.get(), name.data(), static_cast<int>(name.size())), curl_free);
+            curl_easy_escape(slot->easy, name.data(), static_cast<int>(name.size())), curl_free);
         std::unique_ptr<char, decltype(&curl_free)> encoded_value(
-            curl_easy_escape(easy.get(), value.data(), static_cast<int>(value.size())), curl_free);
+            curl_easy_escape(slot->easy, value.data(), static_cast<int>(value.size())), curl_free);
         if (!encoded_name || !encoded_value)
             return {0, {}, "network_error", false};
         url += first ? "?" : "&";
@@ -153,64 +207,86 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         url += '=';
         url += encoded_value.get();
     }
+
     const auto set = [&](CURLoption option, auto value) {
-        return curl_easy_setopt(easy.get(), option, value) == CURLE_OK;
+        return curl_easy_setopt(slot->easy, option, value) == CURLE_OK;
     };
+
+    /* CURLOPT_ACCEPT_ENCODING com "" habilita todos os encodings compilados no curl (gzip, deflate, br, zstd) */
     if (!set(CURLOPT_URL, url.c_str()) || !set(CURLOPT_PROTOCOLS_STR, "https") ||
         !set(CURLOPT_REDIR_PROTOCOLS_STR, "https") || !set(CURLOPT_FOLLOWLOCATION, 0L) ||
         !set(CURLOPT_SSL_VERIFYPEER, 1L) || !set(CURLOPT_SSL_VERIFYHOST, 2L) ||
         !set(CURLOPT_NOSIGNAL, 1L) ||
         !set(CURLOPT_CONNECTTIMEOUT_MS, options_.connect_timeout_ms) ||
         !set(CURLOPT_TIMEOUT_MS, options_.timeout_ms) || !set(CURLOPT_HTTPGET, 1L) ||
-        !set(CURLOPT_HTTPHEADER, headers.get()) || !set(CURLOPT_ACCEPT_ENCODING, "gzip, deflate") ||
+        !set(CURLOPT_HTTPHEADER, headers.get()) || !set(CURLOPT_ACCEPT_ENCODING, "") ||
         !set(CURLOPT_WRITEFUNCTION, writeBody) || !set(CURLOPT_WRITEDATA, &buffer) ||
         !set(CURLOPT_HEADERFUNCTION, captureHeader) ||
         !set(CURLOPT_HEADERDATA, &response_headers) ||
         (!options_.ca_file.empty() && !set(CURLOPT_CAINFO, options_.ca_file.c_str())))
         return {0, {}, "network_error", false};
-    if (curl_multi_add_handle(multi.get(), easy.get()) != CURLM_OK)
+
+    if (curl_multi_add_handle(slot->multi, slot->easy) != CURLM_OK)
         return {0, {}, "network_error", false};
 
-    /**
-     * Detach before any dependent handle, callback buffer or headers are destroyed.
-     * All callbacks borrow request-local state only for this synchronous call.
-     */
-    struct Attached {
-        CURLM *multi;
-        CURL *easy;
-
-        ~Attached() { curl_multi_remove_handle(multi, easy); }
-    } attached{multi.get(), easy.get()};
+    cleanup.attached = true;
 
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.timeout_ms);
     int running = 0;
     do {
-        if (cancel && cancel->isCancellationRequested())
+        if (cancel && cancel->isCancellationRequested()) {
+            invalidate_session = true;
             return {0, {}, {}, true};
-        if (std::chrono::steady_clock::now() >= deadline)
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            invalidate_session = true;
             return {0, {}, "timeout", false};
-        if (curl_multi_perform(multi.get(), &running) != CURLM_OK)
+        }
+        if (curl_multi_perform(slot->multi, &running) != CURLM_OK) {
+            invalidate_session = true;
             return {0, {}, "network_error", false};
-        if (running && curl_multi_poll(multi.get(), nullptr, 0, 100, nullptr) != CURLM_OK)
+        }
+        if (running && curl_multi_poll(slot->multi, nullptr, 0, 100, nullptr) != CURLM_OK) {
+            invalidate_session = true;
             return {0, {}, "network_error", false};
+        }
     } while (running);
-    if (cancel && cancel->isCancellationRequested())
+
+    if (cancel && cancel->isCancellationRequested()) {
+        invalidate_session = true;
         return {0, {}, {}, true};
+    }
+
     int messages = 0;
-    auto *message = curl_multi_info_read(multi.get(), &messages);
-    if (!message || message->msg != CURLMSG_DONE)
+    auto *message = curl_multi_info_read(slot->multi, &messages);
+    if (!message || message->msg != CURLMSG_DONE) {
+        invalidate_session = true;
         return {0, {}, "network_error", false};
-    if (buffer.exceeded)
+    }
+    if (buffer.exceeded) {
+        invalidate_session = true;
         return {0, {}, "response_too_large", false};
-    if (message->data.result != CURLE_OK)
+    }
+    if (message->data.result != CURLE_OK) {
+        invalidate_session = true;
         return {0,
                 {},
                 message->data.result == CURLE_OPERATION_TIMEDOUT ? "timeout" : "network_error",
                 false};
+    }
+
     long status = 0;
-    if (curl_easy_getinfo(easy.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK)
+    if (curl_easy_getinfo(slot->easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) {
+        invalidate_session = true;
         return {0, {}, "network_error", false};
+    }
+
+    /* Se receber 202 (soft-block) ou 429, descarta os cookies e a conexao atual para a proxima tentativa */
+    if (status == 202 || status == 429) {
+        invalidate_session = true;
+    }
+
     return {status,
             std::move(buffer.text),
             {},
