@@ -94,9 +94,39 @@ std::optional<std::string> searchDiagnostic(const SearchResponse &response) {
 
 } /* namespace */
 
+std::string describeSearchDiagnostic(const SearchDiagnostic &diagnostic) {
+    std::string summary = errorCode(diagnostic.error);
+    if (diagnostic.http_status >= 100 && diagnostic.http_status <= 999)
+        summary += " HTTP " + std::to_string(diagnostic.http_status);
+    if (diagnostic.cooldown_seconds)
+        summary += " (retry after " + std::to_string(*diagnostic.cooldown_seconds) + " s)";
+    if (diagnostic.error == SearchFailure::UnsupportedFilter) {
+        std::string fields;
+        for (const auto &field : diagnostic.unsupported_fields) {
+            if (field != "category" && field != "language" && field != "country" &&
+                field != "time_range")
+                continue;
+            if (!fields.empty())
+                fields += ",";
+            fields += field;
+            if (fields.size() >= 48)
+                break;
+        }
+        if (!fields.empty())
+            summary += " (" + fields + ")";
+    }
+    return summary;
+}
+
 Outcome makeSearchFailure(const SearchResponse &response) {
     auto error = searchError(response.error, response.detail);
-    return Outcome::failure(std::move(error), std::nullopt, searchDiagnostic(response));
+    auto summary = searchDiagnostic(response);
+    if (response.primary_failure) {
+        summary = "primary: " + describeSearchDiagnostic(*response.primary_failure);
+        if (response.fallback_failure)
+            *summary += "; fallback: " + describeSearchDiagnostic(*response.fallback_failure);
+    }
+    return Outcome::failure(std::move(error), std::nullopt, std::move(summary));
 }
 
 Outcome makeSearchFailure(SearchFailure failure, std::optional<std::string> details) {

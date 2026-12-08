@@ -110,3 +110,44 @@ TEST_CASE("neutral composition ownership destroys engine before its borrowed tra
     CHECK(engine_released_first);
     CHECK_FALSE(transport_alive);
 }
+
+TEST_CASE("composition retains both transports until the engine is released",
+          "[web.search.domain]") {
+    struct Http : HttpTransport {
+        bool &alive;
+
+        explicit Http(bool &value) : alive(value) { alive = true; }
+
+        ~Http() override { alive = false; }
+
+        void resetSession() override {}
+
+        HttpResponse get(const HttpRequest &, const octopus::core::CancellationToken *) override {
+            return {};
+        }
+    };
+
+    struct Engine : SearchEngine {
+        bool &first, &second, &released;
+
+        Engine(bool &a, bool &b, bool &c) : first(a), second(b), released(c) {}
+
+        ~Engine() override { released = first && second; }
+
+        SearchResponse search(const SearchRequest &,
+                              const octopus::core::CancellationToken *) override {
+            return {};
+        }
+    };
+
+    bool first = false, second = false, released = false;
+    {
+        SearchDependencies deps(std::make_unique<Http>(first), std::make_unique<Http>(second),
+                                std::make_unique<Engine>(first, second, released));
+        CHECK(first);
+        CHECK(second);
+    }
+    CHECK(released);
+    CHECK_FALSE(first);
+    CHECK_FALSE(second);
+}

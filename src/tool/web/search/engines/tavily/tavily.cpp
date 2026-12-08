@@ -256,6 +256,12 @@ TavilyKeyless::TavilyKeyless(HttpTransport &http, Clock clock, SteadyClock stead
 
 SearchResponse TavilyKeyless::search(const SearchRequest &request,
                                      const core::CancellationToken *cancel) {
+    return searchWithDeadline(request, cancel, SearchDeadline::max());
+}
+
+SearchResponse TavilyKeyless::searchWithDeadline(const SearchRequest &request,
+                                                 const core::CancellationToken *cancel,
+                                                 SearchDeadline deadline_at) {
     if (cancel && cancel->isCancellationRequested()) {
         SearchResponse result;
         result.cancelled = true;
@@ -282,6 +288,8 @@ SearchResponse TavilyKeyless::search(const SearchRequest &request,
         return result;
     }
     auto now = steady_();
+    if (now >= deadline_at)
+        return SearchResponse::failure(SearchFailure::Timeout);
     if (now < until_) {
         auto result = SearchResponse::failure(last_error_);
         const auto remaining = now.time_since_epoch() < std::chrono::steady_clock::duration::zero()
@@ -308,7 +316,21 @@ SearchResponse TavilyKeyless::search(const SearchRequest &request,
     HttpRequest call{
         kEndpoint, {}, {{"Content-Type", "application/json"}, {"X-Tavily-Access-Mode", "keyless"}}};
     call.body = body.dump();
-    call.timeout_ms = 10000;
+    now = steady_();
+    if (cancel && cancel->isCancellationRequested()) {
+        SearchResponse result;
+        result.cancelled = true;
+        return result;
+    }
+    if (now >= deadline_at)
+        return SearchResponse::failure(SearchFailure::Timeout);
+    const auto remaining =
+        deadline_at == SearchDeadline::max()
+            ? std::chrono::milliseconds(20000)
+            : std::chrono::duration_cast<std::chrono::milliseconds>(deadline_at - now);
+    if (remaining.count() <= 0)
+        return SearchResponse::failure(SearchFailure::Timeout);
+    call.timeout_ms = std::min<long>(10000, remaining.count());
     HttpResponse http;
     try {
         http = http_.post(call, cancel);
@@ -318,6 +340,7 @@ SearchResponse TavilyKeyless::search(const SearchRequest &request,
     if (http.cancelled || (cancel && cancel->isCancellationRequested())) {
         SearchResponse result;
         result.cancelled = true;
+        result.http_attempts = 1;
         return result;
     }
     SearchResponse result;
@@ -339,6 +362,7 @@ SearchResponse TavilyKeyless::search(const SearchRequest &request,
         if (request.time_range && result.error == SearchFailure::None)
             result.recency_basis = RecencyBasis::Upstream;
     }
+    result.http_attempts = 1;
     if (result.error == SearchFailure::None)
         return result;
     result.http_status = http.status;

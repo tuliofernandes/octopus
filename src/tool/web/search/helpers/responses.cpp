@@ -47,7 +47,7 @@ Outcome makeSearchSuccess(const SearchRequest &request, SearchResponse response)
     if (response.search_origin) {
         output["search_origin"] = *response.search_origin;
         output["http_status"] = response.http_status;
-        output["http_attempts"] = 1;
+        output["http_attempts"] = response.http_attempts;
     }
     std::set<std::string> urls;
     for (auto &source : response.results) {
@@ -70,7 +70,10 @@ Outcome makeSearchSuccess(const SearchRequest &request, SearchResponse response)
         output["results"].push_back(std::move(row));
     }
     boundOutputSize(output);
-    auto outcome = Outcome::success(std::move(output));
+    std::optional<std::string> summary;
+    if (response.primary_failure)
+        summary = "fallback used; primary: " + describeSearchDiagnostic(*response.primary_failure);
+    auto outcome = Outcome::success(std::move(output), std::move(summary));
     for (const auto &row : outcome.output->at("results")) {
         outcome.evidence.push_back(
             {row["snippets"].empty() ? std::string{} : row["snippets"][0].get<std::string>(),

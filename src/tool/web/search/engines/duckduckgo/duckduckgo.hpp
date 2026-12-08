@@ -21,6 +21,8 @@ class DuckDuckGoLite final : public SearchEngine {
     explicit DuckDuckGoLite(HttpTransport &http, Clock clock = {}, SteadyClock steady = {},
                             WallClock wall = {}, Sleeper sleeper = {});
     SearchResponse search(const SearchRequest &, const core::CancellationToken *) override;
+    SearchResponse searchWithDeadline(const SearchRequest &, const core::CancellationToken *,
+                                      SearchDeadline) override;
 
   private:
     HttpTransport &http_;

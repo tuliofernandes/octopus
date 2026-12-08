@@ -63,7 +63,8 @@ target_sources(octopus_tool_tests PRIVATE
         ../src/tool/web/search/engines/composition.cpp
         ../src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
         ../src/tool/web/search/engines/tavily/tavily.cpp
-        ../tests/tools/web/search/tavily_test.cpp)
+        ../tests/tools/web/search/tavily_test.cpp
+        ../tests/tools/web/search/composite_test.cpp)
 target_include_directories(octopus_tool_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(octopus_tool_tests PRIVATE octopus_tool octopus_web_search_domain Catch2::Catch2WithMain octopus_infra_web octopus_infra_os LibXml2::LibXml2)
 target_compile_features(octopus_tool_tests PRIVATE cxx_std_17)

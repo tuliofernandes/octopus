@@ -301,6 +301,12 @@ DuckDuckGoLite::DuckDuckGoLite(HttpTransport &http, Clock clock, SteadyClock ste
 
 SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
                                       const core::CancellationToken *cancel) {
+    return searchWithDeadline(request, cancel, SearchDeadline::max());
+}
+
+SearchResponse DuckDuckGoLite::searchWithDeadline(const SearchRequest &request,
+                                                  const core::CancellationToken *cancel,
+                                                  SearchDeadline deadline_at) {
     if (cancel && cancel->isCancellationRequested()) {
         SearchResponse result;
         result.cancelled = true;
@@ -332,6 +338,13 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
 
     std::lock_guard<std::mutex> lock(mutex_);
     auto now = steady_();
+    if (cancel && cancel->isCancellationRequested()) {
+        SearchResponse result;
+        result.cancelled = true;
+        return result;
+    }
+    if (now >= deadline_at)
+        return SearchResponse::failure(SearchFailure::Timeout);
 
     if (suspended_) {
         auto result = SearchResponse::failure(SearchFailure::ProviderRejected);
@@ -359,7 +372,13 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::milliseconds>(now - *last_request_time_);
         if (elapsed < min_gap) {
-            if (!sleeper_(min_gap - elapsed, cancel)) {
+            const auto remaining =
+                deadline_at == SearchDeadline::max()
+                    ? std::chrono::milliseconds(20000)
+                    : std::chrono::duration_cast<std::chrono::milliseconds>(deadline_at - now);
+            if (remaining.count() <= 0)
+                return SearchResponse::failure(SearchFailure::Timeout);
+            if (!sleeper_(std::min(min_gap - elapsed, remaining), cancel)) {
                 SearchResponse result;
                 result.cancelled = true;
                 return result;
@@ -367,6 +386,20 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         }
     }
 
+    now = steady_();
+    if (cancel && cancel->isCancellationRequested()) {
+        SearchResponse result;
+        result.cancelled = true;
+        return result;
+    }
+    if (now >= deadline_at)
+        return SearchResponse::failure(SearchFailure::Timeout);
+    const auto remaining =
+        deadline_at == SearchDeadline::max()
+            ? std::chrono::milliseconds(20000)
+            : std::chrono::duration_cast<std::chrono::milliseconds>(deadline_at - now);
+    if (remaining.count() <= 0)
+        return SearchResponse::failure(SearchFailure::Timeout);
     HttpRequest call{
         kEndpoint,
         {{"q", request.query}},
@@ -377,6 +410,7 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
                                       : *request.time_range == "month" ? "m"
                                                                        : "y");
 
+    call.timeout_ms = std::min<long>(20000, remaining.count());
     HttpResponse http;
     try {
         http = http_.get(call, cancel);
@@ -390,6 +424,7 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
     if (http.cancelled || (cancel && cancel->isCancellationRequested())) {
         SearchResponse result;
         result.cancelled = true;
+        result.http_attempts = 1;
         return result;
     }
 
@@ -413,6 +448,7 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
             result.recency_basis = RecencyBasis::Upstream;
     }
 
+    result.http_attempts = 1;
     if (result.error == SearchFailure::None) {
         failures_ = 0;
         return result;

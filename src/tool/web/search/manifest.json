@@ -28,7 +28,7 @@
       "country": {
         "type": "string",
         "pattern": "^[a-zA-Z]{2}$",
-        "description": "Requested country; the integration may reject this unsupported filter rather than silently approximating."
+        "description": "Country preference for ranking, not a geographic restriction. Some countries or combinations may be unsupported."
       },
       "time_range": {
         "enum": [

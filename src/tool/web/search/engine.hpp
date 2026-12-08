@@ -2,6 +2,7 @@
 
 #include "octopus/core/cancellation.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -37,7 +38,19 @@ enum class SearchFailure {
     ResponseTooLarge
 };
 
+struct SearchDiagnostic {
+    SearchFailure error = SearchFailure::None;
+    long http_status = 0;
+    std::optional<std::uint64_t> cooldown_seconds;
+    std::vector<std::string> unsupported_fields;
+};
+
+using SearchDeadline = std::chrono::steady_clock::time_point;
+
 struct SearchResponse {
+    unsigned http_attempts = 0;
+    std::optional<SearchDiagnostic> primary_failure;
+    std::optional<SearchDiagnostic> fallback_failure;
     std::vector<Source> results;
     std::string retrieved_at;
     SearchFailure error = SearchFailure::None;
@@ -71,6 +84,12 @@ class SearchEngine {
   public:
     virtual ~SearchEngine() = default;
     virtual SearchResponse search(const SearchRequest &, const core::CancellationToken *) = 0;
+
+    virtual SearchResponse searchWithDeadline(const SearchRequest &request,
+                                              const core::CancellationToken *cancel,
+                                              SearchDeadline) {
+        return search(request, cancel);
+    }
 };
 
 } /* namespace octopus::tool::web_search */

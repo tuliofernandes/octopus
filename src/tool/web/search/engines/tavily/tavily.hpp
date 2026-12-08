@@ -18,6 +18,8 @@ class TavilyKeyless final : public SearchEngine {
     explicit TavilyKeyless(HttpTransport &http, Clock clock = {}, SteadyClock steady = {},
                            WallClock wall = {});
     SearchResponse search(const SearchRequest &, const core::CancellationToken *) override;
+    SearchResponse searchWithDeadline(const SearchRequest &, const core::CancellationToken *,
+                                      SearchDeadline) override;
 
   private:
     HttpTransport &http_;

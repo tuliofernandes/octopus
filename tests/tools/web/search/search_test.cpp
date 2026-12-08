@@ -52,7 +52,7 @@ TEST_CASE("native web search conforms offline with unsupported filter",
     octopus::test::checkConformance(
         TOOL_RESOURCE_ROOT, "web.search",
         {{"unsupported country",
-          {{"query", "fixture"}, {"country", "US"}},
+          {{"query", "fixture"}, {"country", "AQ"}},
           Status::Failure,
           [](const Result &result) {
               REQUIRE(result.error);
@@ -251,7 +251,7 @@ TEST_CASE("Lite respects Retry-After and no extra HTTP before deadline", "[web.s
 
 TEST_CASE("composition selects the built-in search integration", "[web.search.lite]") {
     auto dependencies = composeSearch();
-    CHECK(dynamic_cast<DuckDuckGoLite *>(dependencies.engine.get()) != nullptr);
+    CHECK(dynamic_cast<CompositeSearch *>(dependencies.engine.get()) != nullptr);
 }
 
 TEST_CASE("Lite marks later pages and excludes embedded script text", "[web.search.lite]") {
@@ -564,4 +564,27 @@ TEST_CASE("Lite maps transport errors to search errors", "[web.search.lite]") {
     http.response.cancelled = true;
     DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
     CHECK(engine.search(normalizeRequest({{"query", "fixture"}}), nullptr).cancelled);
+}
+
+TEST_CASE("Lite pacing respects the shared deadline before HTTP", "[web.search.lite]") {
+    Http http;
+    http.response = {
+        200, "<div class='no-results__message'>No results found for x</div>", {}, false};
+    auto now = std::chrono::steady_clock::time_point{};
+    DuckDuckGoLite engine(
+        http, clock_fixture, [&] { return now; }, {},
+        [&](std::chrono::milliseconds wait, const auto *) {
+            now += wait;
+            return true;
+        });
+    const auto request = normalizeRequest({{"query", "x"}});
+    auto first = engine.searchWithDeadline(request, nullptr, now + std::chrono::seconds(25));
+    REQUIRE(first.error == SearchFailure::None);
+    CHECK(first.http_attempts == 1);
+    now += std::chrono::milliseconds(100);
+    const auto second =
+        engine.searchWithDeadline(request, nullptr, now + std::chrono::milliseconds(500));
+    CHECK(second.error == SearchFailure::Timeout);
+    CHECK(second.http_attempts == 0);
+    CHECK(http.calls == 1);
 }

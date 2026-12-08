@@ -188,3 +188,31 @@ TEST_CASE("Tavily cancellation before dispatch avoids HTTP", "[web.search.tavily
     CHECK(engine.search(normalizeRequest({{"query", "x"}}), &cancelled).cancelled);
     CHECK(http.calls == 0);
 }
+
+TEST_CASE("Tavily applies the remaining deadline to HTTP", "[web.search.tavily]") {
+    TavilyHttp http;
+    auto now = std::chrono::steady_clock::time_point{};
+    TavilyKeyless engine(http, fixed_clock, [&] { return now; });
+    const auto request = normalizeRequest({{"query", "x"}});
+    auto result = engine.searchWithDeadline(request, nullptr, now + std::chrono::seconds(4));
+    CHECK(result.error == SearchFailure::None);
+    CHECK(result.http_attempts == 1);
+    CHECK(http.request.timeout_ms == 4000);
+    result = engine.searchWithDeadline(request, nullptr, now);
+    CHECK(result.error == SearchFailure::Timeout);
+    CHECK(result.http_attempts == 0);
+    CHECK(http.calls == 1);
+}
+
+TEST_CASE("Tavily rechecks deadline after preparing the request", "[web.search.tavily]") {
+    TavilyHttp http;
+    const auto now = std::chrono::steady_clock::time_point{};
+    int clock_calls = 0;
+    TavilyKeyless engine(http, fixed_clock,
+                         [&] { return now + std::chrono::seconds(clock_calls++ ? 2 : 0); });
+    const auto result = engine.searchWithDeadline(normalizeRequest({{"query", "x"}}), nullptr,
+                                                  now + std::chrono::seconds(1));
+    CHECK(result.error == SearchFailure::Timeout);
+    CHECK(result.http_attempts == 0);
+    CHECK(http.calls == 0);
+}

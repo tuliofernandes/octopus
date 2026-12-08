@@ -40,6 +40,7 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/web/search/main.cpp
         tests/tools/web/search/search_test.cpp
         tests/tools/web/search/tavily_test.cpp
+        tests/tools/web/search/composite_test.cpp
         tests/tools/web/search/domain_test.cpp
         tests/tools/web/search/helpers/validators_test.cpp
         tests/tools/web/search/helpers/normalizers_test.cpp
@@ -230,6 +231,7 @@ octopus_add_tool(octopus_tool_web_search CATEGORY web NAME search
         SOURCES src/tool/web/search/main.cpp
                 src/tool/web/search/engines/composition.cpp
                 src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
+                src/tool/web/search/engines/tavily/tavily.cpp
         CONFORMANCE tests/tools/web/search/search_test.cpp)
 target_link_libraries(octopus_tool_web_search PRIVATE octopus_web_search_domain octopus_infra_web LibXml2::LibXml2)
 get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
