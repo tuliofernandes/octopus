@@ -32,11 +32,14 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/web/search/engines/composition.cpp
         src/tool/web/search/engines/duckduckgo/duckduckgo.hpp
         src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
+        src/tool/web/search/engines/tavily/tavily.hpp
+        src/tool/web/search/engines/tavily/tavily.cpp
         src/infra/web/curl.cpp
         src/infra/web/url.cpp
         src/infra/web/http_date.cpp
         src/tool/web/search/main.cpp
         tests/tools/web/search/search_test.cpp
+        tests/tools/web/search/tavily_test.cpp
         tests/tools/web/search/domain_test.cpp
         tests/tools/web/search/helpers/validators_test.cpp
         tests/tools/web/search/helpers/normalizers_test.cpp
