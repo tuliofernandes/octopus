@@ -51,7 +51,7 @@ target_compile_options(octopus_model_completion_probe PRIVATE
 get_property(tool_conformance_sources GLOBAL PROPERTY OCTOPUS_TOOL_CONFORMANCE_SOURCES)
 get_property(tool_identities GLOBAL PROPERTY OCTOPUS_TOOL_IDENTITIES)
 add_executable(octopus_tool_tests tool/tool_test.cpp tool/schema_test.cpp tool/activity_test.cpp
-        tool/support/conformance.cpp tool/conformance_test.cpp ${tool_conformance_sources})
+        tool/support/conformance.cpp tool/conformance_test.cpp infra_http_test.cpp ${tool_conformance_sources})
 target_include_directories(octopus_tool_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_dependencies(octopus_tool_tests ${OCTOPUS_TOOL_TARGETS})
 foreach(identity IN LISTS tool_identities)

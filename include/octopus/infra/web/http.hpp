@@ -16,6 +16,8 @@ enum class HttpFailure { None, Network, Timeout, ResponseTooLarge };
 struct HttpRequest {
     std::string url;
     std::vector<std::pair<std::string, std::string>> query, headers;
+    std::string body = {};
+    std::optional<long> timeout_ms = std::nullopt;
 };
 
 struct HttpResponse {
@@ -37,6 +39,11 @@ class HttpTransport {
   public:
     virtual ~HttpTransport() = default;
     virtual HttpResponse get(const HttpRequest &, const core::CancellationToken *) = 0;
+
+    virtual HttpResponse post(const HttpRequest &, const core::CancellationToken *) {
+        return {0, {}, HttpFailure::Network, false};
+    }
+
     virtual void resetSession() = 0;
 };
 

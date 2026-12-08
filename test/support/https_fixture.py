@@ -27,6 +27,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        valid = (
+            body == b'{"query":"C++ & ci\xc3\xaancia","max_results":1}'
+            and self.headers.get_all("Content-Type") == ["application/json"]
+            and self.headers.get_all("X-Tavily-Access-Mode") == ["keyless"]
+            and self.headers.get("Authorization") is None
+        )
+        if path == "/post/delay":
+            time.sleep(3)
+        response = body
+        if path == "/post/compressed_oversize":
+            response = gzip.compress(b"x" * (1024 * 1024))
+        self.send_response(200 if valid else 400)
+        if path == "/post/compressed_oversize":
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        try:
+            self.wfile.write(response)
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            pass
+
     def do_GET(self):
         request = urllib.parse.urlsplit(self.path)
         path = request.path
@@ -49,6 +74,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if (
             not expected_headers
             or self.headers.get("Authorization") is not None
+            or self.headers.get("X-Tavily-Access-Mode") is not None
+            or self.headers.get("Content-Type") is not None
             or int(self.headers.get("Content-Length", "0")) != 0
         ):
             self.send_response(400)

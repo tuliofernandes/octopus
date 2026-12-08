@@ -133,7 +133,13 @@ class CurlHttpTransport final : public HttpTransport {
   public:
     explicit CurlHttpTransport(HttpOptions options) : options_(std::move(options)) {}
 
-    HttpResponse get(const HttpRequest &, const core::CancellationToken *) override;
+    HttpResponse get(const HttpRequest &request, const core::CancellationToken *cancel) override {
+        return perform(request, cancel, false);
+    }
+
+    HttpResponse post(const HttpRequest &request, const core::CancellationToken *cancel) override {
+        return perform(request, cancel, true);
+    }
 
     void resetSession() override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -141,6 +147,7 @@ class CurlHttpTransport final : public HttpTransport {
     }
 
   private:
+    HttpResponse perform(const HttpRequest &, const core::CancellationToken *, bool post);
     HttpOptions options_;
     std::mutex mutex_;
     std::shared_ptr<void> session_;
@@ -150,10 +157,18 @@ std::unique_ptr<HttpTransport> makeHttpTransport(HttpOptions options) {
     return std::make_unique<CurlHttpTransport>(std::move(options));
 }
 
-HttpResponse CurlHttpTransport::get(const HttpRequest &request,
-                                    const core::CancellationToken *cancel) {
+HttpResponse CurlHttpTransport::perform(const HttpRequest &request,
+                                        const core::CancellationToken *cancel, bool post) {
     if (cancel && cancel->isCancellationRequested())
         return {0, {}, {}, true};
+    const auto timeout_ms =
+        std::min(options_.timeout_ms, request.timeout_ms.value_or(options_.timeout_ms));
+    if (timeout_ms <= 0)
+        return {0, {}, HttpFailure::Timeout, false};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    if (post &&
+        request.body.size() > static_cast<std::size_t>(std::numeric_limits<curl_off_t>::max()))
+        return {0, {}, HttpFailure::Network, false};
     static const CurlGlobal global;
     if (global.status != CURLE_OK)
         return {0, {}, HttpFailure::Network, false};
@@ -184,6 +199,7 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
             if (attached)
                 curl_multi_remove_handle(slot->multi, slot->easy);
             curl_easy_setopt(slot->easy, CURLOPT_HTTPHEADER, nullptr);
+            curl_easy_setopt(slot->easy, CURLOPT_POSTFIELDS, nullptr);
             curl_easy_setopt(slot->easy, CURLOPT_WRITEDATA, nullptr);
             curl_easy_setopt(slot->easy, CURLOPT_HEADERDATA, nullptr);
             if (invalidate)
@@ -239,21 +255,27 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         !set(CURLOPT_SSL_VERIFYPEER, 1L) || !set(CURLOPT_SSL_VERIFYHOST, 2L) ||
         !set(CURLOPT_NOSIGNAL, 1L) ||
         !set(CURLOPT_CONNECTTIMEOUT_MS, options_.connect_timeout_ms) ||
-        !set(CURLOPT_TIMEOUT_MS, options_.timeout_ms) || !set(CURLOPT_HTTPGET, 1L) ||
-        !set(CURLOPT_HTTPHEADER, headers.get()) || !set(CURLOPT_ACCEPT_ENCODING, "") ||
-        !set(CURLOPT_WRITEFUNCTION, writeBody) || !set(CURLOPT_WRITEDATA, &buffer) ||
-        !set(CURLOPT_HEADERFUNCTION, captureHeader) ||
+        !set(CURLOPT_TIMEOUT_MS, timeout_ms) || !set(CURLOPT_HTTPHEADER, headers.get()) ||
+        !set(CURLOPT_ACCEPT_ENCODING, "") || !set(CURLOPT_WRITEFUNCTION, writeBody) ||
+        !set(CURLOPT_WRITEDATA, &buffer) || !set(CURLOPT_HEADERFUNCTION, captureHeader) ||
         !set(CURLOPT_HEADERDATA, &response_headers) ||
         (!options_.ca_file.empty() && !set(CURLOPT_CAINFO, options_.ca_file.c_str())))
         return {0, {}, HttpFailure::Network, false};
+
+    if (post) {
+        if (!set(CURLOPT_POST, 1L) ||
+            !set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size())) ||
+            !set(CURLOPT_POSTFIELDS, request.body.data()))
+            return {0, {}, HttpFailure::Network, false};
+    } else if (!set(CURLOPT_HTTPGET, 1L)) {
+        return {0, {}, HttpFailure::Network, false};
+    }
 
     if (curl_multi_add_handle(slot->multi, slot->easy) != CURLM_OK)
         return {0, {}, HttpFailure::Network, false};
 
     cleanup.attached = true;
 
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.timeout_ms);
     int running = 0;
     do {
         if (cancel && cancel->isCancellationRequested()) {

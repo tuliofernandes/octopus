@@ -70,6 +70,7 @@ set(OCTOPUS_FORMAT_SOURCES
         test/chat/runtime_test.cpp
         include/octopus/core/cancellation.hpp
         include/octopus/tool/activity.hpp
+        test/infra_http_test.cpp
         test/tool/activity_test.cpp
         test/tool/legacy_module_fixture.cpp
         src/tool/os/exec/main.cpp
