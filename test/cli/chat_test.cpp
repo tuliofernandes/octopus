@@ -1,9 +1,16 @@
 #include "octopus/cli/chat.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
 #include <csignal>
+#include <fcntl.h>
+#include <iostream>
+#include <poll.h>
 #include <sstream>
 #include <string>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -218,12 +225,13 @@ TEST_CASE("CLI chat clears its spinner before one highlighted Markdown response"
         octopus::runCliChat(options, harness.runtime, in, out, err, std::move(presentation));
 
     CHECK(result.exit_code == 0);
-    CHECK(out.str() == "> \n\r\x1b[2K\xE2\xA0\x8B\x1b[0m"
-                       "\r\x1b[2K\x1b[0m\r\x1b[1A\n"
+    CHECK(out.str() == "\n❯ \n\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n\r\x1b[2K\xE2\xA0\x8B\x1b[0m"
+                       "\r\x1b[2K\x1b[0m\r\x1b[1A"
+                       "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n"
                        "\x1b[48;2;16;24;32m"
                        "\x1b[1;36;48;2;16;24;32mFinal answer\x1b[0m"
                        "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n"
-                       "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n> ");
+                       "\x1b[48;2;16;24;32m\x1b[K\x1b[0m\n\n❯ ");
     CHECK(out.str().find("raw protocol text") == std::string::npos);
     CHECK(out.str().find("Thought for") == std::string::npos);
     CHECK(err.str().empty());
@@ -320,7 +328,7 @@ TEST_CASE("CLI chat clears interactive activity before backend diagnostics", "[c
         octopus::runCliChat(options, harness.runtime, in, out, err, std::move(presentation));
 
     CHECK(result.exit_code == 1);
-    CHECK(out.str() == "> \n\r\x1b[2K\xE2\xA0\x8B\x1b[0m\r\x1b[2K\x1b[0m\r\x1b[1A");
+    CHECK(out.str() == "\n❯ \n\n\r\x1b[2K\xE2\xA0\x8B\x1b[0m\r\x1b[2K\x1b[0m\r\x1b[1A");
     CHECK(out.str().find("Thought for") == std::string::npos);
     CHECK(err.str() == "model failed\n");
 }
@@ -457,4 +465,153 @@ TEST_CASE("redirected chat denies tool approval without consuming the next user 
     CHECK(found_denial);
     CHECK(found_next_user);
     CHECK(out.str() == "second response\n\n");
+}
+
+TEST_CASE("CLI first interactive input begins after a blank line with the Unicode prompt",
+          "[chat]") {
+    RuntimeHarness<RecordingBackend> harness(
+        std::vector<octopus::llm::InferenceResult>{successfulCompletion("answer")});
+    octopus::CliOptions options;
+    std::istringstream in("first\n");
+    std::ostringstream out, err;
+    octopus::ChatPresentation presentation;
+    presentation.capabilities.interactive_session = true;
+    presentation.capabilities.utf8 = true;
+    REQUIRE(octopus::runCliChat(options, harness.runtime, in, out, err, presentation).exit_code ==
+            0);
+    CHECK(out.str().rfind("\n❯ ", 0) == 0);
+}
+
+TEST_CASE("interactive turns retain one empty row around multiline replies", "[chat]") {
+    RuntimeHarness<RecordingBackend> harness(std::vector<octopus::llm::InferenceResult>{
+        successfulCompletion("first line\nsecond line"), successfulCompletion("next")});
+    octopus::CliOptions options;
+    std::istringstream in("first input\\\ncontinued\nnext input\n");
+    std::ostringstream out, err;
+    octopus::ChatPresentation presentation;
+    presentation.capabilities.interactive_session = true;
+    presentation.capabilities.utf8 = true;
+    REQUIRE(octopus::runCliChat(options, harness.runtime, in, out, err, presentation).exit_code ==
+            0);
+    CHECK(out.str() == "\n❯ \n\nfirst line\nsecond line\n\n\n❯ \n\nnext\n\n\n❯ ");
+    REQUIRE(harness.compiler.conversations.size() == 2);
+    CHECK(harness.compiler.conversations[0].messages.back().content == "first input\ncontinued");
+}
+
+TEST_CASE("cancelled interactive generations separate the next input", "[chat]") {
+    RuntimeHarness<CancellingStreamingBackend> harness;
+    octopus::CliOptions options;
+    std::istringstream in("first\nsecond\n");
+    std::ostringstream out, err;
+    octopus::ChatPresentation presentation;
+    presentation.capabilities.interactive_session = true;
+    presentation.capabilities.utf8 = true;
+    REQUIRE(octopus::runCliChat(options, harness.runtime, in, out, err, presentation).exit_code ==
+            0);
+    CHECK(out.str() == "\n❯ \n\n❯ \n\n❯ ");
+}
+
+TEST_CASE("interactive PTY preserves separate block margins through multiline redraw",
+          "[chat][pty]") {
+    struct Fd {
+        int value;
+
+        ~Fd() {
+            if (value >= 0)
+                close(value);
+        }
+
+        void reset() {
+            if (value >= 0)
+                close(value);
+            value = -1;
+        }
+    };
+
+    struct Child {
+        pid_t pid;
+        bool reaped = false;
+
+        ~Child() {
+            if (!reaped) {
+                kill(pid, SIGKILL);
+                while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+                }
+            }
+        }
+    };
+
+    Fd master{posix_openpt(O_RDWR | O_NOCTTY)};
+    REQUIRE(master.value >= 0);
+    REQUIRE(grantpt(master.value) == 0);
+    REQUIRE(unlockpt(master.value) == 0);
+    const char *slave_name = ptsname(master.value);
+    REQUIRE(slave_name != nullptr);
+    Fd slave{open(slave_name, O_RDWR | O_NOCTTY)};
+    REQUIRE(slave.value >= 0);
+    winsize size{};
+    size.ws_row = 24;
+    size.ws_col = 80;
+    REQUIRE(ioctl(slave.value, TIOCSWINSZ, &size) == 0);
+    std::cout.flush();
+    std::cerr.flush();
+    const auto child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        master.reset();
+        if (dup2(slave.value, STDIN_FILENO) < 0 || dup2(slave.value, STDOUT_FILENO) < 0)
+            _exit(2);
+        slave.reset();
+        setenv("TERM", "xterm-256color", 1);
+        setenv("LANG", "C.UTF-8", 1);
+        RuntimeHarness<RecordingBackend> harness(std::vector<octopus::llm::InferenceResult>{
+            successfulCompletion("first\nsecond"), successfulCompletion("done")});
+        octopus::ChatPresentation presentation;
+        presentation.capabilities.interactive_session = true;
+        presentation.capabilities.utf8 = true;
+        const auto result = octopus::runCliChat(octopus::CliOptions{}, harness.runtime, std::cin,
+                                                std::cout, std::cerr, presentation);
+        std::cout.flush();
+        _exit(result.exit_code);
+    }
+    Child child_guard{child};
+    slave.reset();
+    std::string output;
+    const auto read_until = [&](std::string_view marker, std::size_t offset) {
+        for (int i = 0; i < 100; ++i) {
+            if (output.find(marker, offset) != std::string::npos)
+                return true;
+            pollfd fd{master.value, POLLIN, 0};
+            if (poll(&fd, 1, 100) > 0 && (fd.revents & POLLIN)) {
+                char bytes[1024];
+                const auto count = read(master.value, bytes, sizeof(bytes));
+                if (count > 0)
+                    output.append(bytes, static_cast<std::size_t>(count));
+            }
+        }
+        return false;
+    };
+    REQUIRE(read_until("❯ ", 0));
+    const std::string paste = "\x1b[200~one\ncontinued\x1b[201~\n";
+    REQUIRE(write(master.value, paste.data(), paste.size()) == static_cast<ssize_t>(paste.size()));
+    REQUIRE(read_until("first\r\nsecond", 0));
+    REQUIRE(read_until("❯ ", output.find("first\r\nsecond")));
+    REQUIRE(write(master.value, "two\n", 4) == 4);
+    REQUIRE(read_until("done", output.find("first\r\nsecond")));
+    REQUIRE(read_until("❯ ", output.find("done")));
+    REQUIRE(write(master.value, "\x04", 1) == 1);
+    int status = 0;
+    pid_t waited = 0;
+    for (int i = 0; i < 100 && waited == 0; ++i) {
+        waited = waitpid(child, &status, WNOHANG);
+        if (waited == 0)
+            usleep(10000);
+    }
+    child_guard.reaped = waited == child;
+    REQUIRE(waited == child);
+    INFO("PTY output: " << output);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == 0);
+    CHECK(output.find("\r\n\x1b[?2004l\r\n\r\nfirst\r\nsecond\r\n\r\n\r\n") != std::string::npos);
+    CHECK(output.find("\r\n\x1b[?2004l\r\n\r\ndone\r\n\r\n\r\n") != std::string::npos);
 }

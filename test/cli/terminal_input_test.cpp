@@ -432,6 +432,10 @@ TEST_CASE("terminal input layout accounts for wrapping and UTF-8 cells", "[termi
     CHECK(exact.end.row == 0);
     CHECK(exact.end.column == 5);
 
+    const auto unicode_prompt = octopus::measureTerminalInput("❯ ", "..", "abc", 3, 5);
+    CHECK(unicode_prompt.rows == 1);
+    CHECK(unicode_prompt.cursor.column == 5);
+
     const auto wrapped = octopus::measureTerminalInput("> ", "..", "abcX", 6, 5);
     CHECK(wrapped.rows == 2);
     CHECK(wrapped.end.row == 1);

@@ -62,7 +62,7 @@ void TranscriptRenderer::beginTurn() {
 void TranscriptRenderer::beginApproval() {
     stopSpinner();
     std::lock_guard<std::mutex> lock(output_mutex_);
-    out_ << (response_started_ ? responseEmptyLine(capabilities_) : std::string("\n"));
+    out_ << responseEmptyLine(capabilities_);
     response_started_ = true;
 }
 
@@ -94,7 +94,7 @@ void TranscriptRenderer::startSpinner() {
         tool_completed_ = false;
         spinner_separator_visible_ = true;
         spinner_separator_width_ = width;
-        out_ << (response_started_ ? responseEmptyLine(capabilities_) : std::string("\n"));
+        out_ << responseEmptyLine(capabilities_);
         detail_disabled_ = false;
         {
             std::lock_guard<std::mutex> detail_lock(detail_mutex_);
@@ -298,19 +298,20 @@ void TranscriptRenderer::renderAssistant(std::string_view markdown) {
         encoded = sanitized;
     }
     ensureTranscriptEnding(encoded, capabilities_);
-    if (capabilities_.interactive_session) {
-        const auto background =
-            tool_completed_ ? cli_detail::responseBackgroundPrefix(capabilities_) : std::string{};
-        const auto separator =
-            background.empty() ? std::string("\n") : background + "\x1b[K\x1b[0m\n";
-        encoded.insert(0, separator);
-    }
+    if (capabilities_.interactive_session)
+        encoded.insert(0, responseEmptyLine(capabilities_));
     std::lock_guard<std::mutex> lock(output_mutex_);
     out_.write(encoded.data(), static_cast<std::streamsize>(encoded.size()));
     out_.flush();
 }
 
 void TranscriptRenderer::finishTurn() noexcept {}
+
+void TranscriptRenderer::finishInterruptedTurn() {
+    std::lock_guard<std::mutex> lock(output_mutex_);
+    if (capabilities_.interactive_session && response_started_)
+        out_ << responseEmptyLine(capabilities_);
+}
 
 std::optional<std::size_t> TranscriptRenderer::currentWidth() const {
     if (width_query_) {
@@ -488,8 +489,7 @@ void TranscriptRenderer::runSpinner() noexcept {
             if (activity_label_.empty() && !spinner_separator_visible_) {
                 const auto width = currentWidth();
                 if (width && *width >= 4) {
-                    out_ << (response_started_ ? responseEmptyLine(capabilities_)
-                                               : std::string("\n"));
+                    out_ << responseEmptyLine(capabilities_);
                     spinner_separator_width_ = width;
                     spinner_separator_visible_ = true;
                 }

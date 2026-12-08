@@ -129,7 +129,8 @@ class ToolActivity final : public tool::ActivityObserver {
     TranscriptRenderer &renderer_;
 };
 
-constexpr const char *kUserPrompt = "> ";
+constexpr const char *kUserPrompt = "❯ ";
+constexpr const char *kAsciiUserPrompt = "> ";
 constexpr const char *kContinuationPrompt = "... ";
 
 volatile std::sig_atomic_t g_generation_cancelled = 0;
@@ -262,10 +263,12 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
     llm::Conversation conversation;
     const bool interactive_session = presentation.capabilities.interactive_session;
     const auto approval_capabilities = presentation.capabilities;
-    InputEditor input_editor(in, out,
-                             interactive_session
-                                 ? InputEditorPrompts{kUserPrompt, kContinuationPrompt}
-                                 : InputEditorPrompts{});
+    InputEditor input_editor(
+        in, out,
+        interactive_session
+            ? InputEditorPrompts{presentation.capabilities.utf8 ? kUserPrompt : kAsciiUserPrompt,
+                                 kContinuationPrompt}
+            : InputEditorPrompts{});
     TranscriptRenderer renderer(out, std::move(presentation.capabilities),
                                 std::move(presentation.width_query));
     ApprovalBridge fallback_bridge;
@@ -276,9 +279,12 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         return requester.request(approval, token);
     });
     bool previous_input_cancelled = false;
-
     while (true) {
+        if (interactive_session)
+            out << '\n';
         const auto input = input_editor.read();
+        if (interactive_session && input.status != InputEditorStatus::EndOfFile)
+            out << '\n';
         if (input.status == InputEditorStatus::EndOfFile) {
             return result;
         }
@@ -327,6 +333,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
             renderer.clearActivity();
             conversation.messages.pop_back();
             result.last_completion = std::move(completion);
+            renderer.finishInterruptedTurn();
             continue;
         }
         if (turn.status == chat::TurnStatus::InterruptedBudget ||
@@ -335,6 +342,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
             err << "Turn interrupted: " << sanitizeTerminalText(completion.error()) << '\n';
             conversation.messages.pop_back();
             result.last_completion = std::move(completion);
+            renderer.finishInterruptedTurn();
             continue;
         }
 
@@ -342,6 +350,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
             result.exit_code = 1;
             renderer.clearActivity();
             reportBackendError(completion, err);
+            renderer.finishInterruptedTurn();
             result.last_completion = std::move(completion);
             return result;
         }
@@ -349,6 +358,7 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
             renderer.clearActivity();
             conversation.messages.pop_back();
             result.last_completion = std::move(completion);
+            renderer.finishInterruptedTurn();
             continue;
         }
 

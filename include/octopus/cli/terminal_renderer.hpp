@@ -139,6 +139,7 @@ class TranscriptRenderer final {
     void clearActivity() noexcept;
     void renderAssistant(std::string_view markdown);
     void finishTurn() noexcept;
+    void finishInterruptedTurn();
 
   private:
     std::optional<std::size_t> currentWidth() const;

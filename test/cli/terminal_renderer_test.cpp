@@ -333,7 +333,7 @@ TEST_CASE("Markdown response is encoded and committed in one write", "[terminal-
 
     CHECK(buffer.writes == 1);
     CHECK(buffer.flushes == 1);
-    const std::string response_start = "\n\x1b[48;2;30;36;44m";
+    const std::string response_start = "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n\x1b[48;2;30;36;44m";
     CHECK(buffer.text.compare(0, response_start.size(), response_start) == 0);
     CHECK(buffer.text.find("\x1b[1;36;48;2;30;36;44mHeading\x1b[0m") != std::string::npos);
     CHECK(buffer.text.find("First paragraph.") != std::string::npos);
@@ -988,4 +988,47 @@ TEST_CASE("response background spans approval activity and final empty line") {
     CHECK(text.find("approval\n" + empty_row) != std::string::npos);
     CHECK(text.find("1ms.\x1b[K\x1b[0m\n" + empty_row + "approval again") != std::string::npos);
     CHECK(text.find("answer\x1b[K\x1b[0m\n" + empty_row) != std::string::npos);
+}
+
+TEST_CASE("first response starts with a background-filled empty row", "[terminal-renderer]") {
+    std::ostringstream out;
+    auto caps = enhancedCapabilities();
+    octopus::TranscriptRenderer renderer(out, caps, {}, std::chrono::hours{1});
+    renderer.beginTurn();
+    renderer.renderAssistant("first\nsecond");
+    const std::string empty = "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n";
+    CHECK(out.str().rfind(empty, 0) == 0);
+    CHECK(out.str().size() >= empty.size());
+    CHECK(out.str().substr(out.str().size() - empty.size()) == empty);
+}
+
+TEST_CASE("response margins stay plain when colors are disabled", "[terminal-renderer]") {
+    std::ostringstream out;
+    octopus::TerminalCapabilities caps{true, false, false, false, false, true, 80};
+    octopus::TranscriptRenderer renderer(out, caps);
+    renderer.beginTurn();
+    renderer.renderAssistant("first\nsecond");
+    CHECK(out.str() == "\nfirst\nsecond\n\n");
+}
+
+TEST_CASE("first approval begins with a background-filled empty row", "[terminal-renderer]") {
+    std::ostringstream out;
+    octopus::TranscriptRenderer renderer(out, enhancedCapabilities());
+    renderer.beginTurn();
+    renderer.beginApproval();
+    CHECK(out.str() == "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n");
+}
+
+TEST_CASE("interrupted activity closes the response background", "[terminal-renderer]") {
+    std::ostringstream out;
+    octopus::TranscriptRenderer renderer(out, enhancedCapabilities(), {}, std::chrono::hours{1});
+    renderer.beginTurn();
+    renderer.startSpinner();
+    renderer.updateActivity("Running");
+    renderer.finishActivity("1ms.", false);
+    renderer.clearActivity();
+    renderer.finishInterruptedTurn();
+    const std::string empty = "\x1b[48;2;30;36;44m\x1b[K\x1b[0m\n";
+    REQUIRE(out.str().size() >= empty.size());
+    CHECK(out.str().substr(out.str().size() - empty.size()) == empty);
 }
