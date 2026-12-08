@@ -588,3 +588,10 @@ TEST_CASE("Lite pacing respects the shared deadline before HTTP", "[web.search.l
     CHECK(second.http_attempts == 0);
     CHECK(http.calls == 1);
 }
+
+TEST_CASE("web guidance does not require an unsupported news category",
+          "[web.search][instructions]") {
+    const auto guidance = octopus::tool::loadManifest(TOOL_RESOURCE_ROOT, "web", "search").guidance;
+    CHECK(guidance.find("include category=\"news\"") == std::string::npos);
+    CHECK(guidance.find("only if compatible") != std::string::npos);
+}

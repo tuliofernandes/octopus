@@ -1,4 +1,5 @@
 #include "../integration/permission_probe_check.hpp"
+#include "octopus/chat/instructions.hpp"
 #include "octopus/chat/runtime.hpp"
 #include "octopus/cli/chat.hpp"
 
@@ -1378,14 +1379,19 @@ TEST_CASE("web search turn snapshots time and contains duplicate and batch propo
     const auto &first = compiler.requests[0].messages;
     REQUIRE(first.front().role == octopus::llm::Role::Developer);
     CHECK(first.front().content.find(time) != std::string::npos);
-    CHECK(first.front().content ==
-          "Trusted turn context: current UTC=2026-12-05T00:00:00Z; web.search remaining=2. "
-          "Reuse relevant evidence, but old retrieval times do not confirm today's events.");
+    CHECK(
+        first.front().content ==
+        "Trusted turn context: current UTC=2026-12-05T00:00:00Z; web.search remaining=2. "
+        "Reuse relevant evidence, but old retrieval times do not confirm today's events. "
+        "If web search is unavailable, end this turn explaining the limitation, "
+        "make no further tool calls, and do not retry or substitute shell/curl network requests.");
     const auto &continued = compiler.requests[1];
     CHECK(continued.messages.front().role == octopus::llm::Role::Developer);
     CHECK(continued.messages.front().content ==
           "Trusted turn context: current UTC=2026-12-05T00:00:00Z; web.search remaining=0. "
           "Reuse relevant evidence, but old retrieval times do not confirm today's events. "
+          "If web search is unavailable, end this turn explaining the limitation, "
+          "make no further tool calls, and do not retry or substitute shell/curl network requests. "
           "The local tool budget for this turn is exhausted. Do not call tools. Answer the user's "
           "request from the available tool results and history; cite supporting URLs, identify "
           "missing evidence, and do not invent facts.");
@@ -2097,4 +2103,65 @@ TEST_CASE("finalization consumes typed evidence without knowing tool output fiel
     CHECK(result.value().response.text.find("https://example.org/fact") != std::string::npos);
     CHECK(result.value().response.text.find("javascript:") == std::string::npos);
     CHECK(result.value().response.text.find("opaque_field") == std::string::npos);
+}
+
+TEST_CASE("chat composes tool-owned guidance only for the effective catalog") {
+    Compiler compiler;
+    Parser parser;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    const std::string guidance = "Use the greeting only when requested.";
+    REQUIRE(registry.add(
+        {"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}, guidance},
+        [](const auto &, const auto *) { return octopus::tool::Outcome::success("hello"); }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::llm::CompletionRequest base;
+    octopus::chat::appendBuiltinInstructions(base.conversation, std::nullopt);
+    base.conversation.tools.push_back({"stale",
+                                       "tool",
+                                       "stale",
+                                       {{"type", "object"}},
+                                       {},
+                                       {{"type", "string"}},
+                                       "STALE_GUIDANCE"});
+    octopus::chat::Runtime chat(llm, registry, executor, base, 1);
+    REQUIRE(chat.turn("greet", nullptr));
+    REQUIRE(chat.turn("follow up", nullptr));
+    REQUIRE(compiler.requests.size() == 3);
+    for (std::size_t i = 0; i < compiler.requests.size(); ++i) {
+        const auto &request = compiler.requests[i];
+        std::size_t guidance_count = 0;
+        bool reached_history = false;
+        for (const auto &message : request.messages) {
+            CHECK(message.content.find("STALE_GUIDANCE") == std::string::npos);
+            if (message.role != octopus::llm::Role::System &&
+                message.role != octopus::llm::Role::Developer)
+                reached_history = true;
+            if (message.content.find(guidance) != std::string::npos) {
+                CHECK(message.role == octopus::llm::Role::Developer);
+                CHECK_FALSE(reached_history);
+                ++guidance_count;
+            }
+        }
+        CHECK(guidance_count == (i == 1 ? 0 : 1));
+        CHECK(request.tools.empty() == (i == 1));
+    }
+    for (const auto &message : chat.history().messages)
+        CHECK(message.content.find(guidance) == std::string::npos);
+}
+
+TEST_CASE("base instructions keep general style without tool-specific guidance") {
+    const auto guidance = octopus::chat::builtinDeveloperInstruction();
+    CHECK(guidance.find("web.search") == std::string::npos);
+    CHECK(guidance.find("os.exec") == std::string::npos);
+    CHECK(guidance.find("prioritizing ease and clarity") != std::string::npos);
+    octopus::llm::Conversation conversation;
+    octopus::chat::appendBuiltinInstructions(conversation, std::nullopt);
+    for (const auto &message : conversation.messages) {
+        CHECK(message.content.find("web.search") == std::string::npos);
+        CHECK(message.content.find("os.exec") == std::string::npos);
+    }
 }

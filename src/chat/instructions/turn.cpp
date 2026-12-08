@@ -13,7 +13,9 @@ void appendTurnInstructions(llm::Conversation &conversation, bool has_search,
                 (turn_time.empty() ? std::string("time unavailable") : turn_time) +
                 "; web.search remaining=" + std::to_string(remaining_searches) +
                 ". Reuse relevant evidence, but old retrieval times do not confirm today's "
-                "events." +
+                "events. If web search is unavailable, end this turn explaining the limitation, "
+                "make no further tool calls, and do not retry or substitute shell/curl network "
+                "requests." +
                 (finalizing ? " The local tool budget for this turn is exhausted. Do not "
                               "call tools. Answer the user's request from the available tool "
                               "results and history; cite supporting URLs, identify missing "

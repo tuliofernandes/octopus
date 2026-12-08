@@ -38,6 +38,7 @@ void validateManifestEnvelope(const nlohmann::json &manifest) {
           {"category", {{"type", "string"}}},
           {"name", {{"type", "string"}}},
           {"description", {{"type", "string"}, {"minLength", 1}}},
+          {"guidance", {{"type", "string"}}},
           {"parameters", {{"type", "object"}}},
           {"permissions", {{"type", "array"}, {"items", {{"type", "string"}}}}},
           {"output_schema", {{"type", "object"}}}}},

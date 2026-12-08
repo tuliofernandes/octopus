@@ -554,3 +554,12 @@ TEST_CASE("process infrastructure reports spawn failures without tool errors", "
     CHECK(error.operation == "posix_spawnp");
     CHECK(error.code == std::errc::no_such_file_or_directory);
 }
+
+TEST_CASE("os exec guidance covers focused recovery and completion", "[os.exec][instructions]") {
+    const auto guidance = octopus::tool::loadManifest(TOOL_RESOURCE_ROOT, "os", "exec").guidance;
+    CHECK(guidance.find("Each additional os.exec call must address a specific unresolved") !=
+          std::string::npos);
+    CHECK(guidance.find("Do not rerun a successful command") != std::string::npos);
+    CHECK(guidance.find("If it still fails, explain the limitation") != std::string::npos);
+    CHECK(guidance.find("Never infer success or invent missing output") != std::string::npos);
+}

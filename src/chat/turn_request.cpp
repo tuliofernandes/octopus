@@ -31,10 +31,11 @@ llm::CompletionRequest makeTurnRequest(const llm::CompletionRequest &base,
                                        bool finalizing,
                                        const core::CancellationToken *cancellation) {
     auto request = base;
+    llm::setAvailableTools(request.conversation, policy.availableTools(finalizing));
+    appendToolInstructions(request.conversation, request.conversation.tools);
     appendTurnInstructions(request.conversation, policy.enabled(), turn_time, policy.remaining(),
                            finalizing);
     llm::appendConversation(request.conversation, history);
-    llm::setAvailableTools(request.conversation, policy.availableTools(finalizing));
     request.cancellation = cancellation;
     return request;
 }

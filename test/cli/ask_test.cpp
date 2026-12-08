@@ -1,7 +1,6 @@
 #include "octopus/cli/ask.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-#include <cstdint>
 #include <sstream>
 #include <string>
 #include <sys/utsname.h>
@@ -207,14 +206,7 @@ TEST_CASE("conversation requests identify the actual local operating system") {
     CHECK(request.conversation.messages.front().content.find("locally") != std::string::npos);
 }
 
-TEST_CASE("web guidance does not require an unsupported news category", "[ask]") {
-    const auto request = octopus::makeAskRequest({});
-    const auto &policy = request.conversation.messages[1].content;
-    CHECK(policy.find("include category=\"news\"") == std::string::npos);
-    CHECK(policy.find("only if compatible") != std::string::npos);
-}
-
-TEST_CASE("ask preserves builtin prompt bytes and roles", "[ask][instructions]") {
+TEST_CASE("ask keeps general instructions and roles without tool guidance", "[ask][instructions]") {
     struct utsname host;
     REQUIRE(uname(&host) == 0);
     const auto request = octopus::makeAskRequest({});
@@ -225,23 +217,9 @@ TEST_CASE("ask preserves builtin prompt bytes and roles", "[ask][instructions]")
           "You are Octopus, an AI agent for UNIX. The local operating system is " +
               std::string(host.sysname) + ". Tools execute locally on this computer.");
     CHECK(messages[1].role == octopus::llm::Role::Developer);
-    /* FNV-1a snapshot of the 4756-byte builtin developer instruction. */
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (unsigned char c : messages[1].content)
-        hash = (hash ^ c) * 1099511628211ULL;
-    CHECK(messages[1].content.size() == 4756);
-    CHECK(hash == 0x8025062514208770ULL);
+    CHECK(messages[1].content.find("prioritizing ease and clarity") != std::string::npos);
+    CHECK(messages[1].content.find("web.search") == std::string::npos);
+    CHECK(messages[1].content.find("os.exec") == std::string::npos);
+    CHECK(request.conversation.tools.empty());
     CHECK(messages[2].role == octopus::llm::Role::User);
-}
-
-TEST_CASE("request guides focused os.exec recovery and completion", "[ask][instructions]") {
-    const auto request = octopus::makeConversationRequest({}, {});
-    REQUIRE(request.conversation.messages.size() == 2);
-    const auto &policy = request.conversation.messages[1];
-    REQUIRE(policy.role == octopus::llm::Role::Developer);
-    CHECK(policy.content.find("Each additional os.exec call must address a specific unresolved") !=
-          std::string::npos);
-    CHECK(policy.content.find("Do not rerun a successful command") != std::string::npos);
-    CHECK(policy.content.find("If it still fails, explain the limitation") != std::string::npos);
-    CHECK(policy.content.find("Never infer success or invent missing output") != std::string::npos);
 }

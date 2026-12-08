@@ -32,7 +32,8 @@ Definition loadManifest(const std::filesystem::path &root, const std::string &ca
                        data.at("description").get<std::string>(),
                        data.at("parameters"),
                        data.at("permissions").get<std::vector<std::string>>(),
-                       data.at("output_schema")};
+                       data.at("output_schema"),
+                       data.value("guidance", std::string{})};
         if (def.category != category || def.name != name || def.description.empty() ||
             !validPermissions(def.permissions))
             throw std::runtime_error("invalid manifest identity or description");

@@ -57,7 +57,23 @@ TEST_CASE("version two manifests declare output contracts") {
         file
             << R"({"schema_version":2,"category":"test","name":"example","description":"example","parameters":{"type":"object"},"permissions":[],"output_schema":{"type":"string"}})";
     }
-    CHECK_NOTHROW(loadManifest(root, "test", "example"));
+    CHECK(loadManifest(root, "test", "example").guidance.empty());
+    for (const auto &value :
+         {nlohmann::json(42), nlohmann::json(nullptr), nlohmann::json::array({"guidance"})}) {
+        nlohmann::json manifest = {{"schema_version", 2},
+                                   {"category", "test"},
+                                   {"name", "example"},
+                                   {"description", "example"},
+                                   {"parameters", {{"type", "object"}}},
+                                   {"permissions", nlohmann::json::array()},
+                                   {"output_schema", {{"type", "string"}}},
+                                   {"guidance", value}};
+        {
+            std::ofstream file(root / "test/example/manifest.json");
+            file << manifest;
+        }
+        CHECK_THROWS(loadManifest(root, "test", "example"));
+    }
     fs::remove_all(root);
 }
 
@@ -310,7 +326,7 @@ TEST_CASE("loader discovers a tool by its manifest without a built-in mapping") 
     {
         std::ofstream manifest(dir / "manifest.json");
         manifest
-            << R"({"schema_version":2,"category":"other","name":"greeting","description":"greeting","parameters":{"type":"object","properties":{},"additionalProperties":false},"permissions":[],"output_schema":{}})";
+            << R"({"schema_version":2,"category":"other","name":"greeting","description":"greeting","guidance":"Use this greeting only when requested.","parameters":{"type":"object","properties":{},"additionalProperties":false},"permissions":[],"output_schema":{}})";
     }
     fs::copy_file(fs::path(TOOL_RESOURCE_ROOT) / "misc/hello_world" /
                       (std::string("tool") + TOOL_MODULE_SUFFIX),
@@ -318,6 +334,10 @@ TEST_CASE("loader discovers a tool by its manifest without a built-in mapping") 
     Registry registry;
     loadTools(registry, root);
     fs::remove_all(root);
+    REQUIRE(registry.find("other.greeting"));
+    CHECK(registry.find("other.greeting")->definition.guidance ==
+          "Use this greeting only when requested.");
+    CHECK(registry.definitions().front().guidance == "Use this greeting only when requested.");
     AllowAllSecurityPolicy policy;
     auto result =
         Executor(registry, policy).execute({"id", "other.greeting", nlohmann::json::object()});

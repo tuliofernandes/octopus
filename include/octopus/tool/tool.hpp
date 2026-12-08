@@ -20,6 +20,8 @@ struct Definition {
     nlohmann::json parameters;
     std::vector<std::string> permissions;
     nlohmann::json output_schema;
+    /* Trusted tool-owned model guidance, separate from untrusted execution output. */
+    std::string guidance{};
 
     std::string identity() const { return category + "." + name; }
 };

@@ -305,7 +305,14 @@ earlier ABIs are rejected and all distributed modules must be rebuilt together.
 Modules are trusted code loaded into the Octopus process.
 
 Manifest v2 requires `output_schema` and rejects unknown fields; version 1 is
-rejected. Argument and output schemas use Draft-07,
+rejected. Its optional string `guidance` holds trusted, tool-owned usage instructions
+beside the tool's contract. The loader retains it in `tool::Definition`; chat adds it
+as developer instructions only for tools in the effective catalog, before history,
+without persisting it in conversation history or repeating it across generations.
+Tools without guidance retain their existing behavior. General style and turn
+budgets/containment remain in `src/chat/instructions/`; no tool implementation is
+linked into chat to provide guidance. The native module table remains ABI v6.
+Argument and output schemas use Draft-07,
 validated against the embedded metaschema and compiled through Conan
 `json-schema-validator/2.4.0`, retaining `nlohmann_json/3.11.3`. Missing `$schema`
 means Draft-07; other declared dialects and unresolved external references are

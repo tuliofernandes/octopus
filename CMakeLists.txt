@@ -58,8 +58,7 @@ set(OCTOPUS_FORMAT_SOURCES
         test/tool/fixtures/stateful/main.cpp
         include/octopus/chat/instructions.hpp
         src/chat/instructions/builtin.cpp
-        src/chat/instructions/os_exec.cpp
-        src/chat/instructions/web_search.cpp
+        src/chat/instructions/tools.cpp
         src/chat/instructions/turn.cpp
         include/octopus/chat/runtime.hpp
         src/chat/runtime.cpp
@@ -252,8 +251,7 @@ add_library(octopus_chat STATIC
         src/chat/tool_batch.cpp
         src/chat/runtime.cpp
         src/chat/instructions/builtin.cpp
-        src/chat/instructions/os_exec.cpp
-        src/chat/instructions/web_search.cpp
+        src/chat/instructions/tools.cpp
         src/chat/instructions/turn.cpp)
 target_include_directories(octopus_chat PUBLIC include)
 target_compile_features(octopus_chat PUBLIC cxx_std_17)
