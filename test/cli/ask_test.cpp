@@ -1,6 +1,7 @@
 #include "octopus/cli/ask.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cstdint>
 #include <sstream>
 #include <string>
 #include <sys/utsname.h>
@@ -211,4 +212,24 @@ TEST_CASE("web guidance does not require an unsupported news category", "[ask]")
     const auto &policy = request.conversation.messages[1].content;
     CHECK(policy.find("include category=\"news\"") == std::string::npos);
     CHECK(policy.find("only if compatible") != std::string::npos);
+}
+
+TEST_CASE("ask preserves builtin prompt bytes and roles", "[ask][instructions]") {
+    struct utsname host;
+    REQUIRE(uname(&host) == 0);
+    const auto request = octopus::makeAskRequest({});
+    REQUIRE(request.conversation.messages.size() == 3);
+    const auto &messages = request.conversation.messages;
+    CHECK(messages[0].role == octopus::llm::Role::System);
+    CHECK(messages[0].content ==
+          "You are Octopus, an AI agent for UNIX. The local operating system is " +
+              std::string(host.sysname) + ". Tools execute locally on this computer.");
+    CHECK(messages[1].role == octopus::llm::Role::Developer);
+    /* FNV-1a snapshot of the existing 3991-byte builtin developer instruction. */
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (unsigned char c : messages[1].content)
+        hash = (hash ^ c) * 1099511628211ULL;
+    CHECK(messages[1].content.size() == 3991);
+    CHECK(hash == 0xf99f4858c3fe1a77ULL);
+    CHECK(messages[2].role == octopus::llm::Role::User);
 }

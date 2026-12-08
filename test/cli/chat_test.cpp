@@ -450,6 +450,15 @@ TEST_CASE("redirected chat denies tool approval without consuming the next user 
     CHECK(result.exit_code == 0);
     CHECK(executions == 0);
     REQUIRE(compiler.conversations.size() == 2);
+    const auto &next_request = compiler.conversations[1];
+    REQUIRE(next_request.messages.size() == 4);
+    CHECK(next_request.messages[0].content == "run it");
+    CHECK(next_request.messages[1].role == octopus::llm::Role::Assistant);
+    CHECK(next_request.messages[2].role == octopus::llm::Role::Tool);
+    CHECK(next_request.messages[2].tool_call_id == next_request.messages[1].tool_calls[0].id);
+    CHECK(next_request.messages[3].content == "yes");
+    REQUIRE(next_request.tools.size() == 1);
+    CHECK(next_request.tools[0].identity() == "test.command");
     const auto &history = chat.history().messages;
     bool found_denial = false, found_next_user = false;
     for (const auto &message : history) {

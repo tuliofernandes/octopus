@@ -3,6 +3,7 @@
 #include "octopus/cli/ask.hpp"
 #include "octopus/cli/input_editor.hpp"
 #include "octopus/cli/terminal_renderer.hpp"
+#include "octopus/llm/context.hpp"
 
 #include <chrono>
 #include <csignal>
@@ -309,15 +310,8 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
             continue;
         }
 
-        /**
-         * The plain LLM path uses this conversation; tool_runtime owns its own
-         * history, including tool calls and their correlated results.
-         */
-        conversation.messages.push_back({llm::Role::User, input.text});
         ChatOutputSink sink;
-        llm::CompletionRequest request = makeConversationRequest(options, conversation);
         ScopedGenerationCancelHandler cancel_handler;
-        request.cancellation = &cancel_handler.token();
         renderer.beginTurn();
         if (!debug_tools)
             renderer.startSpinner();
@@ -326,9 +320,12 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         generation_number = 0;
         auto turn = [&]() -> chat::TurnResult {
             if (tool_runtime)
-                return tool_runtime->turn(input.text, request.cancellation, &sink,
+                return tool_runtime->turn(input.text, &cancel_handler.token(), &sink,
                                           debug_tools ? nullptr : &activity, trace,
                                           generation_trace);
+            llm::appendUserInput(conversation, input.text);
+            auto request = makeConversationRequest(options, conversation);
+            request.cancellation = &cancel_handler.token();
             auto completion = runtime.completeStreaming(request, sink);
             const auto status = !completion.hasValue() ? chat::TurnStatus::InfrastructureFailure
                                 : completion.value().finish_reason == llm::FinishReason::Cancelled
@@ -339,7 +336,8 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         auto completion = std::move(turn.completion);
         if (turn.status == chat::TurnStatus::Denied) {
             renderer.clearActivity();
-            conversation.messages.pop_back();
+            if (!tool_runtime)
+                llm::discardLastMessage(conversation);
             result.last_completion = std::move(completion);
             renderer.finishInterruptedTurn();
             continue;
@@ -348,7 +346,8 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
             turn.status == chat::TurnStatus::InterruptedProtocol) {
             renderer.clearActivity();
             err << "Turn interrupted: " << sanitizeTerminalText(completion.error()) << '\n';
-            conversation.messages.pop_back();
+            if (!tool_runtime)
+                llm::discardLastMessage(conversation);
             result.last_completion = std::move(completion);
             renderer.finishInterruptedTurn();
             continue;
@@ -364,7 +363,8 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         }
         if (completionCancelled(completion)) {
             renderer.clearActivity();
-            conversation.messages.pop_back();
+            if (!tool_runtime)
+                llm::discardLastMessage(conversation);
             result.last_completion = std::move(completion);
             renderer.finishInterruptedTurn();
             continue;
@@ -373,7 +373,8 @@ ChatRunResult runCliChat(const CliOptions &options, llm::Runtime &runtime, std::
         renderer.stopSpinner();
         renderer.renderAssistant(completion.value().response.text);
         renderer.finishTurn();
-        conversation.messages.push_back({llm::Role::Assistant, completion.value().response.text});
+        if (!tool_runtime)
+            llm::appendAssistantResponse(conversation, completion.value().response.text);
         result.last_completion = std::move(completion);
     }
 }

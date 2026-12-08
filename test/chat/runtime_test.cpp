@@ -1332,9 +1332,11 @@ TEST_CASE("web search turn snapshots time and contains duplicate and batch propo
     octopus::llm::Runtime llm(model, backend);
     octopus::tool::Registry registry;
     int executed = 0;
+    nlohmann::json received_arguments;
     REQUIRE(registry.add(
         {"web", "search", "search", {{"type", "object"}}, {}, {{"type", "object"}}},
-        [&](const auto &, const auto *) {
+        [&](const auto &arguments, const auto *) {
+            received_arguments = arguments;
             ++executed;
             return octopus::tool::Outcome::success(nlohmann::json{
                 {"url", "https://example.org/fixture"}, {"retrieved_at", "2026-12-05T00:00:00Z"}});
@@ -1363,9 +1365,17 @@ TEST_CASE("web search turn snapshots time and contains duplicate and batch propo
     const auto &first = compiler.requests[0].messages;
     REQUIRE(first.front().role == octopus::llm::Role::Developer);
     CHECK(first.front().content.find(time) != std::string::npos);
-    CHECK(first.front().content.find("remaining=2") != std::string::npos);
+    CHECK(first.front().content ==
+          "Trusted turn context: current UTC=2026-12-05T00:00:00Z; web.search remaining=2. "
+          "Reuse relevant evidence, but old retrieval times do not confirm today's events.");
     const auto &continued = compiler.requests[1];
-    CHECK(continued.messages.front().content.find("remaining=0") != std::string::npos);
+    CHECK(continued.messages.front().role == octopus::llm::Role::Developer);
+    CHECK(continued.messages.front().content ==
+          "Trusted turn context: current UTC=2026-12-05T00:00:00Z; web.search remaining=0. "
+          "Reuse relevant evidence, but old retrieval times do not confirm today's events. "
+          "The local tool budget for this turn is exhausted. Do not call tools. Answer the user's "
+          "request from the available tool results and history; cite supporting URLs, identify "
+          "missing evidence, and do not invent facts.");
     CHECK(continued.tools.empty());
     REQUIRE(continued.messages.size() == 6);
     const auto success = nlohmann::json::parse(continued.messages[3].content);
@@ -1378,6 +1388,10 @@ TEST_CASE("web search turn snapshots time and contains duplicate and batch propo
     CHECK(nlohmann::json::parse(continued.messages[5].content)["error"]["code"] ==
           "web.search.budget_exhausted");
     CHECK(executed == 1);
+    CHECK(received_arguments == nlohmann::json{{"query", "q"}});
+    CHECK(std::count_if(continued.messages.begin(), continued.messages.end(), [](const auto &m) {
+              return m.role == octopus::llm::Role::Developer;
+          }) == 1);
     time = "2026-12-06T00:00:00Z";
     backend.calls = 0;
     REQUIRE(chat.turn("and today?", nullptr));

@@ -38,6 +38,10 @@ set(OCTOPUS_FORMAT_SOURCES
         test/tool/conformance_test.cpp
         test/tool/fixtures/invalid_output/main.cpp
         test/tool/fixtures/stateful/main.cpp
+        include/octopus/chat/instructions.hpp
+        src/chat/instructions/builtin.cpp
+        src/chat/instructions/web_search.cpp
+        src/chat/instructions/turn.cpp
         include/octopus/chat/runtime.hpp
         src/chat/runtime.cpp
         test/chat/runtime_test.cpp
@@ -73,6 +77,7 @@ set(OCTOPUS_FORMAT_SOURCES
         include/octopus/cli/terminal_renderer.hpp
         include/octopus/inference/backend/llama_cpp_backend.hpp
         include/octopus/llm/completion.hpp
+        include/octopus/llm/context.hpp
         include/octopus/llm/contracts.hpp
         include/octopus/llm/runtime.hpp
         include/octopus/llm/types.hpp
@@ -87,6 +92,7 @@ set(OCTOPUS_FORMAT_SOURCES
         src/cli/modes/chat.cpp
         src/inference/backend/llama_cpp_backend.cpp
         src/llm/completion.cpp
+        src/llm/context.cpp
         src/llm/runtime.cpp
         src/models/alibaba/qwen3_5/integration.cpp
         src/models/alibaba/qwen3_5/integration.hpp
@@ -190,13 +196,18 @@ get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 
 add_library(octopus_llm STATIC
         src/llm/completion.cpp
+        src/llm/context.cpp
         src/llm/runtime.cpp)
 target_include_directories(octopus_llm PUBLIC include)
 target_link_libraries(octopus_llm PUBLIC octopus_tool)
 target_compile_features(octopus_llm PUBLIC cxx_std_17)
 target_compile_options(octopus_llm PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
-add_library(octopus_chat STATIC src/chat/runtime.cpp)
+add_library(octopus_chat STATIC
+        src/chat/runtime.cpp
+        src/chat/instructions/builtin.cpp
+        src/chat/instructions/web_search.cpp
+        src/chat/instructions/turn.cpp)
 target_include_directories(octopus_chat PUBLIC include)
 target_compile_features(octopus_chat PUBLIC cxx_std_17)
 target_link_libraries(octopus_chat PUBLIC octopus_llm octopus_tool)

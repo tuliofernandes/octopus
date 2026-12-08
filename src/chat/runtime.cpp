@@ -1,5 +1,8 @@
 #include "octopus/chat/runtime.hpp"
 
+#include "octopus/chat/instructions.hpp"
+#include "octopus/llm/context.hpp"
+
 #include <algorithm>
 #include <ctime>
 #include <exception>
@@ -196,12 +199,36 @@ std::string fallback(const std::vector<std::string> &evidence,
     return text;
 }
 
+llm::CompletionRequest makeTurnRequest(const llm::CompletionRequest &base,
+                                       const llm::Conversation &history,
+                                       std::vector<tool::Definition> catalog, bool has_search,
+                                       const std::string &turn_time, std::size_t remaining_searches,
+                                       bool finalizing,
+                                       const core::CancellationToken *cancellation) {
+    auto request = base;
+    appendTurnInstructions(request.conversation, has_search, turn_time, remaining_searches,
+                           finalizing);
+    llm::appendConversation(request.conversation, history);
+    request.conversation.tools = std::move(catalog);
+    if (finalizing) {
+        request.conversation.tools.clear();
+    } else if (has_search && remaining_searches == 0) {
+        auto &tools = request.conversation.tools;
+        tools.erase(
+            std::remove_if(tools.begin(), tools.end(),
+                           [](const auto &tool) { return tool.identity() == "web.search"; }),
+            tools.end());
+    }
+    request.cancellation = cancellation;
+    return request;
+}
+
 } /* namespace */
 
 TurnResult Runtime::turn(const std::string &text, const core::CancellationToken *cancellation,
                          llm::CompletionSink *sink, tool::ActivityObserver *observer,
                          const ToolTrace &trace, const GenerationTrace &generation_trace) {
-    history_.messages.push_back({llm::Role::User, text});
+    llm::appendUserInput(history_, text);
     bool accepted = false;
     bool terminal_search_failure = false;
     std::string terminal_search_message;
@@ -231,51 +258,9 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
          */
         const bool search_limit = has_search && search_budget.remaining() == 0;
         const bool finalizing = accepted && (search_limit || rounds >= round_limit_);
-        auto request = base_;
-        if (has_search) {
-            auto &messages = request.conversation.messages;
-            const auto position = std::find_if(messages.begin(), messages.end(), [](const auto &m) {
-                return m.role != llm::Role::System && m.role != llm::Role::Developer;
-            });
-            messages.insert(
-                position,
-                {llm::Role::Developer,
-                 "Trusted turn context: current UTC=" +
-                     (turn_time.empty() ? std::string("time unavailable") : turn_time) +
-                     "; web.search remaining=" + std::to_string(search_budget.remaining()) +
-                     ". Reuse relevant evidence, but old retrieval times do not confirm today's "
-                     "events." +
-                     (finalizing ? " The local tool budget for this turn is exhausted. Do not "
-                                   "call tools. Answer the user's request from the available tool "
-                                   "results and history; cite supporting URLs, identify missing "
-                                   "evidence, and do not invent facts."
-                                 : "")});
-        }
-        if (finalizing && !has_search) {
-            auto &messages = request.conversation.messages;
-            const auto position = std::find_if(messages.begin(), messages.end(), [](const auto &m) {
-                return m.role != llm::Role::System && m.role != llm::Role::Developer;
-            });
-            messages.insert(
-                position,
-                {llm::Role::Developer,
-                 "The local tool budget for this turn is exhausted. Do not call tools. "
-                 "Answer the user's request from the available tool results and history; "
-                 "cite supporting URLs, identify missing evidence, and do not invent facts."});
-        }
-        request.conversation.messages.insert(request.conversation.messages.end(),
-                                             history_.messages.begin(), history_.messages.end());
-        request.conversation.tools = registry_.definitions();
-        if (finalizing) {
-            request.conversation.tools.clear();
-        } else if (has_search && search_budget.remaining() == 0) {
-            auto &tools = request.conversation.tools;
-            tools.erase(
-                std::remove_if(tools.begin(), tools.end(),
-                               [](const auto &tool) { return tool.identity() == "web.search"; }),
-                tools.end());
-        }
-        request.cancellation = cancellation;
+        auto request =
+            makeTurnRequest(base_, history_, registry_.definitions(), has_search, turn_time,
+                            search_budget.remaining(), finalizing, cancellation);
 
         const auto start = generation_trace ? std::chrono::steady_clock::now()
                                             : std::chrono::steady_clock::time_point{};
@@ -306,13 +291,13 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                 return {TurnStatus::Cancelled,
                         llm::CompletionResult::success({{}, llm::FinishReason::Cancelled, 0})};
             auto text = fallback(evidence, diagnostics, search_limit);
-            history_.messages.push_back({llm::Role::Assistant, text});
+            llm::appendAssistantResponse(history_, text);
             return {TurnStatus::Completed, llm::CompletionResult::success(
                                                {{std::move(text)}, llm::FinishReason::Stop, 0})};
         }
         if (!completion.hasValue()) {
             if (!accepted)
-                history_.messages.pop_back();
+                llm::discardLastMessage(history_);
             const auto status = completion.failureKind() == llm::FailureKind::InvalidResponse
                                     ? TurnStatus::InterruptedProtocol
                                     : TurnStatus::InfrastructureFailure;
@@ -321,13 +306,13 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
 
         if (completion.value().finish_reason == llm::FinishReason::Cancelled) {
             if (!accepted)
-                history_.messages.pop_back();
+                llm::discardLastMessage(history_);
             return {TurnStatus::Cancelled, std::move(completion)};
         }
 
         if (cancellation && cancellation->isCancellationRequested()) {
             if (!accepted)
-                history_.messages.pop_back();
+                llm::discardLastMessage(history_);
             return {TurnStatus::Cancelled,
                     llm::CompletionResult::success({{}, llm::FinishReason::Cancelled, 0})};
         }
@@ -343,18 +328,18 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                            completion.value().finish_reason == llm::FinishReason::MaxTokens ||
                            completion.value().finish_reason == llm::FinishReason::LoopDetected)) {
             auto text = fallback(evidence, diagnostics, search_limit);
-            history_.messages.push_back({llm::Role::Assistant, text});
+            llm::appendAssistantResponse(history_, text);
             return {TurnStatus::Completed, llm::CompletionResult::success(
                                                {{std::move(text)}, llm::FinishReason::Stop, 0})};
         }
         if (response.tool_calls.empty()) {
-            history_.messages.push_back({llm::Role::Assistant, response.text});
+            llm::appendAssistantResponse(history_, response.text);
             return {TurnStatus::Completed, std::move(completion)};
         }
 
         if (rounds++ >= round_limit_) {
             if (!accepted)
-                history_.messages.pop_back();
+                llm::discardLastMessage(history_);
             return {TurnStatus::InterruptedBudget,
                     llm::CompletionResult::failure("tool round limit reached")};
         }
@@ -366,7 +351,7 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
         for (auto &call : response.tool_calls)
             call.id = "call-" + std::to_string(next_id_++);
 
-        history_.messages.push_back({llm::Role::Assistant, response.text, response.tool_calls, {}});
+        llm::appendAssistantResponse(history_, response.text, response.tool_calls);
         accepted = true;
 
         /**
@@ -455,16 +440,13 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
              */
             remember(evidence, call, result);
             rememberFailure(diagnostics, result);
-            const auto payload = tool::resultPayload(result);
-            const auto encoded =
-                payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+            const auto encoded = llm::appendToolResult(history_, result);
             if (trace) {
                 try {
                     trace(call, nlohmann::json::parse(encoded), result.duration);
                 } catch (...) {
                 }
             }
-            history_.messages.push_back({llm::Role::Tool, encoded, {}, call.id});
         }
 
         if (cancelled || (cancellation && cancellation->isCancellationRequested())) {
@@ -474,7 +456,7 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
         if (denied)
             return {TurnStatus::Denied, std::move(completion)};
         if (terminal_search_failure) {
-            history_.messages.push_back({llm::Role::Assistant, terminal_search_message});
+            llm::appendAssistantResponse(history_, terminal_search_message);
             return {TurnStatus::Completed,
                     llm::CompletionResult::success(
                         {{terminal_search_message}, llm::FinishReason::Stop, 0})};
