@@ -1,4 +1,4 @@
-#include "curl.hpp"
+#include "octopus/infra/web/http.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -9,7 +9,7 @@
 #include <mutex>
 #include <vector>
 
-namespace octopus::tool::web_search {
+namespace octopus::infra::web {
 
 namespace {
 
@@ -129,17 +129,38 @@ struct SessionSlot {
 
 } /* namespace */
 
+class CurlHttpTransport final : public HttpTransport {
+  public:
+    explicit CurlHttpTransport(HttpOptions options) : options_(std::move(options)) {}
+
+    HttpResponse get(const HttpRequest &, const core::CancellationToken *) override;
+
+    void resetSession() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        session_.reset();
+    }
+
+  private:
+    HttpOptions options_;
+    std::mutex mutex_;
+    std::shared_ptr<void> session_;
+};
+
+std::unique_ptr<HttpTransport> makeHttpTransport(HttpOptions options) {
+    return std::make_unique<CurlHttpTransport>(std::move(options));
+}
+
 HttpResponse CurlHttpTransport::get(const HttpRequest &request,
                                     const core::CancellationToken *cancel) {
     if (cancel && cancel->isCancellationRequested())
         return {0, {}, {}, true};
     static const CurlGlobal global;
     if (global.status != CURLE_OK)
-        return {0, {}, "network_error", false};
+        return {0, {}, HttpFailure::Network, false};
     const auto *version = curl_version_info(CURLVERSION_NOW);
     if (!version || !(version->features & CURL_VERSION_SSL) ||
         !(version->features & CURL_VERSION_ASYNCHDNS))
-        return {0, {}, "network_error", false};
+        return {0, {}, HttpFailure::Network, false};
 
     using Headers = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
     Headers headers(nullptr, curl_slist_free_all);
@@ -149,7 +170,7 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         session_ = std::make_shared<SessionSlot>();
     auto slot = std::static_pointer_cast<SessionSlot>(session_);
     if (!slot || !slot->easy || !slot->multi)
-        return {0, {}, "network_error", false};
+        return {0, {}, HttpFailure::Network, false};
 
     bool invalidate_session = false;
 
@@ -185,7 +206,7 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         const auto header = name + ": " + value;
         auto *list = curl_slist_append(headers.get(), header.c_str());
         if (!list)
-            return {0, {}, "network_error", false};
+            return {0, {}, HttpFailure::Network, false};
         headers.release();
         headers.reset(list);
     }
@@ -194,13 +215,13 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
     for (const auto &[name, value] : request.query) {
         if (name.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
             value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-            return {0, {}, "network_error", false};
+            return {0, {}, HttpFailure::Network, false};
         std::unique_ptr<char, decltype(&curl_free)> encoded_name(
             curl_easy_escape(slot->easy, name.data(), static_cast<int>(name.size())), curl_free);
         std::unique_ptr<char, decltype(&curl_free)> encoded_value(
             curl_easy_escape(slot->easy, value.data(), static_cast<int>(value.size())), curl_free);
         if (!encoded_name || !encoded_value)
-            return {0, {}, "network_error", false};
+            return {0, {}, HttpFailure::Network, false};
         url += first ? "?" : "&";
         first = false;
         url += encoded_name.get();
@@ -224,10 +245,10 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         !set(CURLOPT_HEADERFUNCTION, captureHeader) ||
         !set(CURLOPT_HEADERDATA, &response_headers) ||
         (!options_.ca_file.empty() && !set(CURLOPT_CAINFO, options_.ca_file.c_str())))
-        return {0, {}, "network_error", false};
+        return {0, {}, HttpFailure::Network, false};
 
     if (curl_multi_add_handle(slot->multi, slot->easy) != CURLM_OK)
-        return {0, {}, "network_error", false};
+        return {0, {}, HttpFailure::Network, false};
 
     cleanup.attached = true;
 
@@ -241,15 +262,15 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             invalidate_session = true;
-            return {0, {}, "timeout", false};
+            return {0, {}, HttpFailure::Timeout, false};
         }
         if (curl_multi_perform(slot->multi, &running) != CURLM_OK) {
             invalidate_session = true;
-            return {0, {}, "network_error", false};
+            return {0, {}, HttpFailure::Network, false};
         }
         if (running && curl_multi_poll(slot->multi, nullptr, 0, 100, nullptr) != CURLM_OK) {
             invalidate_session = true;
-            return {0, {}, "network_error", false};
+            return {0, {}, HttpFailure::Network, false};
         }
     } while (running);
 
@@ -262,29 +283,25 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
     auto *message = curl_multi_info_read(slot->multi, &messages);
     if (!message || message->msg != CURLMSG_DONE) {
         invalidate_session = true;
-        return {0, {}, "network_error", false};
+        return {0, {}, HttpFailure::Network, false};
     }
     if (buffer.exceeded) {
         invalidate_session = true;
-        return {0, {}, "response_too_large", false};
+        return {0, {}, HttpFailure::ResponseTooLarge, false};
     }
     if (message->data.result != CURLE_OK) {
         invalidate_session = true;
         return {0,
                 {},
-                message->data.result == CURLE_OPERATION_TIMEDOUT ? "timeout" : "network_error",
+                message->data.result == CURLE_OPERATION_TIMEDOUT ? HttpFailure::Timeout
+                                                                 : HttpFailure::Network,
                 false};
     }
 
     long status = 0;
     if (curl_easy_getinfo(slot->easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) {
         invalidate_session = true;
-        return {0, {}, "network_error", false};
-    }
-
-    /* Se receber 202 (soft-block) ou 429, descarta os cookies e a conexao atual para a proxima tentativa */
-    if (status == 202 || status == 429) {
-        invalidate_session = true;
+        return {0, {}, HttpFailure::Network, false};
     }
 
     return {status,
@@ -294,4 +311,4 @@ HttpResponse CurlHttpTransport::get(const HttpRequest &request,
             response_headers.invalid ? std::nullopt : std::move(response_headers.retry_after)};
 }
 
-} /* namespace octopus::tool::web_search */
+} /* namespace octopus::infra::web */

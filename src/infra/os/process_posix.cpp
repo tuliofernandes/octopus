@@ -1,4 +1,4 @@
-#include "process.hpp"
+#include "octopus/infra/os/process.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,7 +16,7 @@
 
 extern char **environ;
 
-namespace octopus::tool::os_exec {
+namespace octopus::infra::os {
 
 namespace {
 
@@ -211,8 +211,8 @@ struct Capture {
 
 } /* namespace */
 
-Outcome run(const CommandRequest &request, const core::CancellationToken *cancellation,
-            ActivitySink *sink) {
+ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationToken *cancellation,
+                      const OutputObserver &observer) {
     auto output = makePipe();
     auto error = makePipe();
     std::vector<std::string> environment;
@@ -268,9 +268,9 @@ Outcome run(const CommandRequest &request, const core::CancellationToken *cancel
                 auto count = read(reader.get(), buffer.data(), std::min(budget, buffer.size()));
                 if (count > 0) {
                     captures[index].append(buffer.data(), static_cast<std::size_t>(count));
-                    if (sink)
-                        sink->update({index == 0 ? "stdout" : "stderr",
-                                      std::string(buffer.data(), static_cast<std::size_t>(count))});
+                    if (observer)
+                        observer(index == 0 ? ProcessStream::Stdout : ProcessStream::Stderr,
+                                 std::string(buffer.data(), static_cast<std::size_t>(count)));
                     budget -= static_cast<std::size_t>(count);
                 } else if (count == 0) {
                     reader.reset();
@@ -307,35 +307,39 @@ Outcome run(const CommandRequest &request, const core::CancellationToken *cancel
         }
         for (auto &capture : captures)
             capture.normalize();
-        nlohmann::json result = {{"exit_code", WIFEXITED(status)
-                                                   ? nlohmann::json(WEXITSTATUS(status))
-                                                   : nlohmann::json(nullptr)},
-                                 {"signal", WIFSIGNALED(status) ? nlohmann::json(WTERMSIG(status))
-                                                                : nlohmann::json(nullptr)},
-                                 {"stdout", captures[0].text},
-                                 {"stderr", captures[1].text},
-                                 {"stdout_truncated", captures[0].truncated},
-                                 {"stderr_truncated", captures[1].truncated},
-                                 {"capture_incomplete", incomplete}};
-        std::string summary = WIFEXITED(status) ? "Exit " + std::to_string(WEXITSTATUS(status))
-                                                : "Signal " + std::to_string(WTERMSIG(status));
-        if (cancelled)
-            return Outcome::cancelled(std::move(result), std::move(summary));
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
-            return Outcome::success(std::move(result), std::move(summary));
-        auto domain_error =
-            DomainError::make(WIFEXITED(status) ? "nonzero_exit" : "signalled",
-                              WIFEXITED(status) ? "Command exited with a nonzero status"
-                                                : "Command terminated by a signal",
-                              summary);
-        return Outcome::failure(std::move(domain_error), std::move(result), std::move(summary));
+        ProcessOutput result;
+        if (WIFEXITED(status))
+            result.exit_code = WEXITSTATUS(status);
+        if (WIFSIGNALED(status))
+            result.signal = WTERMSIG(status);
+        result.stdout_text = std::move(captures[0].text);
+        result.stderr_text = std::move(captures[1].text);
+        result.stdout_truncated = captures[0].truncated;
+        result.stderr_truncated = captures[1].truncated;
+        result.capture_incomplete = incomplete;
+        result.cancelled = cancelled;
+        return result;
     } catch (...) {
-        child.terminate();
-        output[0].reset();
-        error[0].reset();
-        child.wait();
+        try {
+            child.terminate();
+            output[0].reset();
+            error[0].reset();
+            child.wait();
+        } catch (...) {
+            /* Child and descriptor guards complete cleanup while preserving the original error. */
+        }
         throw;
     }
 }
 
-} /* namespace octopus::tool::os_exec */
+ProcessResult runProcess(const ProcessRequest &request, const core::CancellationToken *cancellation,
+                         const OutputObserver &observer) {
+    try {
+        return runImpl(request, cancellation, observer);
+    } catch (const std::system_error &error) {
+        std::string detail = error.what();
+        return ProcessError{detail.substr(0, detail.find(':')), error.code(), std::move(detail)};
+    }
+}
+
+} /* namespace octopus::infra::os */

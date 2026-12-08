@@ -75,6 +75,8 @@ TEST_CASE("neutral composition ownership destroys engine before its borrowed tra
 
         ~Http() override { alive = false; }
 
+        void resetSession() override {}
+
         HttpResponse get(const HttpRequest &, const octopus::core::CancellationToken *) override {
             return {};
         }

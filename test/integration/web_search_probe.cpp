@@ -31,6 +31,8 @@ class FixtureHttp final : public octopus::tool::web_search::HttpTransport {
                 false};
     }
 
+    void resetSession() override {}
+
     int requests = 0;
 
   private:

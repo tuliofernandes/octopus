@@ -1,3 +1,4 @@
+#include "octopus/infra/os/process.hpp"
 #include "octopus/tool/tool.hpp"
 #include "tool/support/conformance.hpp"
 
@@ -543,4 +544,13 @@ TEST_CASE("capability approval gates the real shell and is requested for each ca
     CHECK(std::filesystem::exists(marker));
     CHECK(requester.calls == 2);
     std::filesystem::remove(marker);
+}
+
+TEST_CASE("process infrastructure reports spawn failures without tool errors", "[os.exec][infra]") {
+    const auto result =
+        octopus::infra::os::runProcess({"/nonexistent/octopus-process", {}}, nullptr);
+    REQUIRE(std::holds_alternative<octopus::infra::os::ProcessError>(result));
+    const auto &error = std::get<octopus::infra::os::ProcessError>(result);
+    CHECK(error.operation == "posix_spawnp");
+    CHECK(error.code == std::errc::no_such_file_or_directory);
 }

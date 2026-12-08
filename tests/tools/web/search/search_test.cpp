@@ -1,7 +1,7 @@
 #include "../../../../src/tool/web/search/composition.hpp"
 #include "../../../../src/tool/web/search/engines/duckduckgo/duckduckgo.hpp"
 #include "../../../../src/tool/web/search/search.hpp"
-#include "../../../../src/tool/web/search/transport/curl.hpp"
+#include "octopus/infra/web/http.hpp"
 #include "tool/support/conformance.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -17,8 +17,11 @@ using namespace octopus::tool::web_search;
 namespace {
 struct Http : HttpTransport {
     int calls = 0;
+    int resets = 0;
     HttpRequest request;
     HttpResponse response;
+
+    void resetSession() override { ++resets; }
 
     HttpResponse get(const HttpRequest &value, const octopus::core::CancellationToken *) override {
         ++calls;
@@ -67,35 +70,36 @@ TEST_CASE("HTTPS GET transport bounds decoded data and preserves query encoding"
         SKIP("Run web-search-http-fixture CTest");
     HttpOptions options;
     options.ca_file = ca;
-    CurlHttpTransport http(options);
+    auto http = octopus::infra::web::makeHttpTransport(options);
     auto request = fixtureRequest(std::string(url) + "/ok");
-    auto ok = http.get(request, nullptr);
-    CHECK(ok.error.empty());
+    auto ok = http->get(request, nullptr);
+    CHECK(ok.error == HttpFailure::None);
     CHECK(ok.status == 200);
     CHECK(ok.body == R"({"ok":true})");
     request = fixtureRequest(std::string(url) + "/echo");
     request.query = {{"q", "C++ & ciência=100%"}, {"format", "json"}};
-    const auto encoded = http.get(request, nullptr);
+    const auto encoded = http->get(request, nullptr);
     REQUIRE(encoded.status == 200);
     CHECK(nlohmann::json::parse(encoded.body)["query"] == "C++ & ciência=100%");
-    const auto retry = http.get(fixtureRequest(std::string(url) + "/retry_after"), nullptr);
+    const auto retry = http->get(fixtureRequest(std::string(url) + "/retry_after"), nullptr);
     CHECK(retry.status == 429);
     CHECK(retry.retry_after == "120");
+    CHECK_FALSE(http->get(fixtureRequest(std::string(url) + "/retry_after_duplicate"), nullptr)
+                    .retry_after);
     CHECK_FALSE(
-        http.get(fixtureRequest(std::string(url) + "/retry_after_duplicate"), nullptr).retry_after);
-    CHECK_FALSE(
-        http.get(fixtureRequest(std::string(url) + "/retry_after_long"), nullptr).retry_after);
+        http->get(fixtureRequest(std::string(url) + "/retry_after_long"), nullptr).retry_after);
     request = fixtureRequest(std::string(url) + "/redirect");
-    CHECK(http.get(request, nullptr).status == 302);
+    CHECK(http->get(request, nullptr).status == 302);
     for (const auto &path : {"/oversize", "/compressed_oversize"})
-        CHECK(http.get(fixtureRequest(std::string(url) + path), nullptr).error ==
-              "response_too_large");
-    CurlHttpTransport untrusted;
-    CHECK(untrusted.get(fixtureRequest(std::string(url) + "/ok"), nullptr).error ==
-          "network_error");
+        CHECK(http->get(fixtureRequest(std::string(url) + path), nullptr).error ==
+              HttpFailure::ResponseTooLarge);
+    auto untrusted = octopus::infra::web::makeHttpTransport();
+    CHECK(untrusted->get(fixtureRequest(std::string(url) + "/ok"), nullptr).error ==
+          HttpFailure::Network);
     options.timeout_ms = 120;
-    CurlHttpTransport timed(options);
-    CHECK(timed.get(fixtureRequest(std::string(url) + "/delay"), nullptr).error == "timeout");
+    auto timed = octopus::infra::web::makeHttpTransport(options);
+    CHECK(timed->get(fixtureRequest(std::string(url) + "/delay"), nullptr).error ==
+          HttpFailure::Timeout);
 
     struct Token : octopus::core::CancellationToken {
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -106,9 +110,9 @@ TEST_CASE("HTTPS GET transport bounds decoded data and preserves query encoding"
     } token;
 
     const auto start = std::chrono::steady_clock::now();
-    CHECK(http.get(fixtureRequest(std::string(url) + "/delay"), &token).cancelled);
+    CHECK(http->get(fixtureRequest(std::string(url) + "/delay"), &token).cancelled);
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
-    CHECK(http.get(fixtureRequest("http://127.0.0.1/"), nullptr).error == "network_error");
+    CHECK(http->get(fixtureRequest("http://127.0.0.1/"), nullptr).error == HttpFailure::Network);
 }
 
 TEST_CASE("DuckDuckGo Lite maps HTML results and rejects unsupported filters before HTTP",
@@ -220,15 +224,15 @@ TEST_CASE("Lite respects Retry-After and no extra HTTP before deadline", "[web.s
     auto wall = std::chrono::system_clock::time_point{};
     DuckDuckGoLite engine(
         http, clock_fixture, [&] { return steady; }, [&] { return wall; }, no_wait);
-    http.response = {429, "", "", false};
+    http.response = {429, "", {}, false};
     http.response.retry_after = "120";
     CHECK(engine.search(normalize({{"query", "a"}}), nullptr).error == SearchFailure::RateLimited);
     steady += std::chrono::seconds(119);
     CHECK(engine.search(normalize({{"query", "b"}}), nullptr).error == SearchFailure::RateLimited);
     CHECK(http.calls == 1);
     steady += std::chrono::seconds(1);
-    http.response = {200, "<div class='no-results__message'>No results found for x</div>", "",
-                     false};
+    http.response = {
+        200, "<div class='no-results__message'>No results found for x</div>", {}, false};
     CHECK(engine.search(normalize({{"query", "c"}}), nullptr).error == SearchFailure::None);
     CHECK(http.calls == 2);
 }
@@ -293,7 +297,7 @@ TEST_CASE("Lite handles cancellation, service retry dates and challenge suspensi
         http, clock_fixture, [&] { return steady; }, [&] { return wall; }, no_wait);
     CHECK(engine.search(normalize({{"query", "a"}}), &cancel).cancelled);
     CHECK(http.calls == 0);
-    http.response = {503, "", "", false};
+    http.response = {503, "", {}, false};
     http.response.retry_after = "Thu, 01 Jan 1970 00:03:00 GMT";
     CHECK(engine.search(normalize({{"query", "a"}}), nullptr).error ==
           SearchFailure::ProviderUnavailable);
@@ -302,7 +306,7 @@ TEST_CASE("Lite handles cancellation, service retry dates and challenge suspensi
           SearchFailure::ProviderUnavailable);
     CHECK(http.calls == 1);
     steady += std::chrono::seconds(1);
-    http.response = {200, "<form id='challenge-form'></form>", "", false};
+    http.response = {200, "<form id='challenge-form'></form>", {}, false};
     CHECK(engine.search(normalize({{"query", "c"}}), nullptr).error ==
           SearchFailure::ProviderRejected);
     CHECK(engine.search(normalize({{"query", "d"}}), nullptr).error ==
@@ -345,17 +349,20 @@ TEST_CASE("Lite adapter parses a local HTTPS transport fixture", "[web.search.ht
         SKIP("Run web-search-http-fixture CTest");
 
     struct FixtureTransport : HttpTransport {
-        CurlHttpTransport http;
+        std::unique_ptr<HttpTransport> http;
         std::string url;
 
         FixtureTransport(std::string root, std::string ca_file)
-            : http(HttpOptions{std::move(ca_file)}), url(std::move(root) + "/lite/") {}
+            : http(octopus::infra::web::makeHttpTransport(HttpOptions{std::move(ca_file)})),
+              url(std::move(root) + "/lite/") {}
+
+        void resetSession() override { http->resetSession(); }
 
         HttpResponse get(const HttpRequest &request,
                          const octopus::core::CancellationToken *cancel) override {
             auto local = request;
             local.url = url;
-            return http.get(local, cancel);
+            return http->get(local, cancel);
         }
     } transport(url, ca);
 
@@ -419,6 +426,7 @@ TEST_CASE("Lite sends exactly the configured headers across requests and engines
     CHECK(second.request.headers == headers);
     CHECK(b.search(normalize({{"query", "other"}}), nullptr).error == SearchFailure::RateLimited);
     CHECK(second.calls == 1);
+    CHECK(second.resets == 1);
 }
 
 TEST_CASE("HTTPS session cookies stay with their transport and reset on rate limits",
@@ -429,24 +437,26 @@ TEST_CASE("HTTPS session cookies stay with their transport and reset on rate lim
         SKIP("Run web-search-http-fixture CTest");
     HttpOptions options;
     options.ca_file = ca;
-    CurlHttpTransport a(options), b(options);
+    auto a = octopus::infra::web::makeHttpTransport(options);
+    auto b = octopus::infra::web::makeHttpTransport(options);
     const auto request = [&](const char *path) { return fixtureRequest(std::string(url) + path); };
     const auto state = [](const HttpResponse &response) {
-        REQUIRE(response.error.empty());
+        REQUIRE(response.error == HttpFailure::None);
         return nlohmann::json::parse(response.body);
     };
-    const auto initial = state(a.get(request("/state/set-cookie"), nullptr));
-    const auto same = state(a.get(request("/state/echo"), nullptr));
+    const auto initial = state(a->get(request("/state/set-cookie"), nullptr));
+    const auto same = state(a->get(request("/state/echo"), nullptr));
     CHECK(same["cookie"] == "session=private");
     CHECK(same["connection_id"] == initial["connection_id"]);
-    const auto separate = state(b.get(request("/state/echo"), nullptr));
+    const auto separate = state(b->get(request("/state/echo"), nullptr));
     CHECK(separate["cookie"] == "");
     CHECK(separate["connection_id"] != same["connection_id"]);
     for (const auto *path : {"/state/202", "/state/429"}) {
-        const auto before = state(a.get(request("/state/set-cookie"), nullptr));
-        CHECK(state(a.get(request("/state/echo"), nullptr))["cookie"] == "session=private");
-        CHECK(a.get(request(path), nullptr).status != 200);
-        const auto after = state(a.get(request("/state/echo"), nullptr));
+        const auto before = state(a->get(request("/state/set-cookie"), nullptr));
+        CHECK(state(a->get(request("/state/echo"), nullptr))["cookie"] == "session=private");
+        CHECK(a->get(request(path), nullptr).status != 200);
+        a->resetSession();
+        const auto after = state(a->get(request("/state/echo"), nullptr));
         CHECK(after["cookie"] == "");
         CHECK(after["connection_id"] != before["connection_id"]);
     }
@@ -479,4 +489,64 @@ TEST_CASE("Lite pacing respects cancellation without another request",
     CHECK(waited >= std::chrono::milliseconds(2500));
     CHECK(waited <= std::chrono::milliseconds(4500));
     CHECK(http.calls == 1);
+}
+
+TEST_CASE("Lite clears a real HTTP session after provider rate limits",
+          "[web.search.http][session]") {
+    const auto *url = std::getenv("OCTOPUS_TEST_HTTPS_URL");
+    const auto *ca = std::getenv("OCTOPUS_TEST_HTTPS_CA");
+    if (!url || !ca)
+        SKIP("Run web-search-http-fixture CTest");
+
+    struct FixtureTransport : HttpTransport {
+        std::unique_ptr<HttpTransport> http;
+        std::string endpoint;
+
+        FixtureTransport(std::string root, std::string ca_file, const char *path)
+            : http(octopus::infra::web::makeHttpTransport(HttpOptions{std::move(ca_file)})),
+              endpoint(std::move(root) + path) {}
+
+        HttpResponse get(const HttpRequest &request,
+                         const octopus::core::CancellationToken *cancel) override {
+            auto local = request;
+            local.url = endpoint;
+            local.headers = fixtureRequest(endpoint).headers;
+            return http->get(local, cancel);
+        }
+
+        void resetSession() override { http->resetSession(); }
+    };
+
+    for (const auto *path : {"/state/202", "/state/429"}) {
+        FixtureTransport transport(url, ca, path);
+        const auto request = [&](const char *suffix) {
+            return fixtureRequest(std::string(url) + suffix);
+        };
+        REQUIRE(transport.http->get(request("/state/set-cookie"), nullptr).status == 200);
+        REQUIRE(nlohmann::json::parse(
+                    transport.http->get(request("/state/echo"), nullptr).body)["cookie"] ==
+                "session=private");
+        DuckDuckGoLite engine(transport, clock_fixture, {}, {}, no_wait);
+        CHECK(engine.search(normalize({{"query", "fixture"}}), nullptr).error ==
+              SearchFailure::RateLimited);
+        const auto response = transport.http->get(request("/state/echo"), nullptr);
+        REQUIRE(response.status == 200);
+        CHECK(nlohmann::json::parse(response.body)["cookie"] == "");
+    }
+}
+
+TEST_CASE("Lite maps transport errors to search errors", "[web.search.lite]") {
+    for (const auto &[failure, expected] : std::vector<std::pair<HttpFailure, SearchFailure>>{
+             {HttpFailure::Network, SearchFailure::NetworkError},
+             {HttpFailure::Timeout, SearchFailure::Timeout},
+             {HttpFailure::ResponseTooLarge, SearchFailure::ResponseTooLarge}}) {
+        Http http;
+        http.response.error = failure;
+        DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
+        CHECK(engine.search(normalize({{"query", "fixture"}}), nullptr).error == expected);
+    }
+    Http http;
+    http.response.cancelled = true;
+    DuckDuckGoLite engine(http, clock_fixture, {}, {}, no_wait);
+    CHECK(engine.search(normalize({{"query", "fixture"}}), nullptr).cancelled);
 }

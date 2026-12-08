@@ -15,12 +15,16 @@ set(OCTOPUS_FORMAT_SOURCES
         src/tool/web/search/search.hpp
         src/tool/web/search/search.cpp
         src/tool/web/search/http.hpp
+        include/octopus/infra/web/http.hpp
+        include/octopus/infra/web/url.hpp
+        include/octopus/infra/web/http_date.hpp
         src/tool/web/search/composition.hpp
         src/tool/web/search/engines/composition.cpp
         src/tool/web/search/engines/duckduckgo/duckduckgo.hpp
         src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
-        src/tool/web/search/transport/curl.hpp
-        src/tool/web/search/transport/curl.cpp
+        src/infra/web/curl.cpp
+        src/infra/web/url.cpp
+        src/infra/web/http_date.cpp
         src/tool/web/search/main.cpp
         tests/tools/web/search/search_test.cpp
         tests/tools/web/search/domain_test.cpp
@@ -42,8 +46,8 @@ set(OCTOPUS_FORMAT_SOURCES
         test/tool/activity_test.cpp
         test/tool/legacy_module_fixture.cpp
         src/tool/os/exec/main.cpp
-        src/tool/os/exec/process.hpp
-        src/tool/os/exec/process_posix.cpp
+        include/octopus/infra/os/process.hpp
+        src/infra/os/process_posix.cpp
         tests/tools/os/exec/exec_test.cpp
         tests/tools/os/exec/process_fixture.cpp
         include/octopus/tool/tool.hpp
@@ -156,16 +160,32 @@ target_link_libraries(octopus_tool PUBLIC nlohmann_json::nlohmann_json)
 target_compile_options(octopus_tool PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 
+add_library(octopus_infra_os STATIC src/infra/os/process_posix.cpp)
+target_include_directories(octopus_infra_os PUBLIC include)
+target_compile_features(octopus_infra_os PUBLIC cxx_std_17)
+target_compile_options(octopus_infra_os PRIVATE -Wall -Wextra -Wpedantic -Werror)
+set_target_properties(octopus_infra_os PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 octopus_add_tool(octopus_tool_os_exec CATEGORY os NAME exec
-        SOURCES src/tool/os/exec/main.cpp src/tool/os/exec/process_posix.cpp
+        SOURCES src/tool/os/exec/main.cpp
         CONFORMANCE tests/tools/os/exec/exec_test.cpp)
+target_link_libraries(octopus_tool_os_exec PRIVATE octopus_infra_os)
+add_library(octopus_infra_web STATIC
+        src/infra/web/curl.cpp
+        src/infra/web/url.cpp
+        src/infra/web/http_date.cpp)
+target_include_directories(octopus_infra_web PUBLIC include)
+target_compile_features(octopus_infra_web PUBLIC cxx_std_17)
+target_compile_options(octopus_infra_web PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(octopus_infra_web PRIVATE CURL::libcurl Threads::Threads)
+set_target_properties(octopus_infra_web PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 octopus_add_tool(octopus_tool_web_search CATEGORY web NAME search
         SOURCES src/tool/web/search/main.cpp src/tool/web/search/search.cpp
                 src/tool/web/search/engines/composition.cpp
                 src/tool/web/search/engines/duckduckgo/duckduckgo.cpp
-                src/tool/web/search/transport/curl.cpp
         CONFORMANCE tests/tools/web/search/search_test.cpp)
-target_link_libraries(octopus_tool_web_search PRIVATE CURL::libcurl LibXml2::LibXml2)
+target_link_libraries(octopus_tool_web_search PRIVATE octopus_infra_web LibXml2::LibXml2)
 get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 
 add_library(octopus_llm STATIC

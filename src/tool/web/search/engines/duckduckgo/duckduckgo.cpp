@@ -1,12 +1,13 @@
 #include "duckduckgo.hpp"
 
 #include "../../search.hpp"
+#include "octopus/infra/web/http_date.hpp"
+#include "octopus/infra/web/url.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <chrono>
-#include <curl/curl.h>
 #include <libxml/HTMLparser.h>
 #include <libxml/tree.h>
 #include <limits>
@@ -139,14 +140,10 @@ std::optional<std::string> destination(std::string href) {
     }
     if (!validUrl(href))
         return std::nullopt;
-    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(), curl_url_cleanup);
-    if (!url || curl_url_set(url.get(), CURLUPART_URL, href.c_str(), 0) != CURLUE_OK)
+    auto host = infra::web::urlHost(href);
+    if (!host)
         return std::nullopt;
-    char *raw_host = nullptr;
-    if (curl_url_get(url.get(), CURLUPART_HOST, &raw_host, 0) != CURLUE_OK)
-        return std::nullopt;
-    std::unique_ptr<char, decltype(&curl_free)> host(raw_host, curl_free);
-    std::string hostname(host.get());
+    std::string hostname = std::move(*host);
     std::transform(hostname.begin(), hostname.end(), hostname.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (hostname == "duckduckgo.com" || hostname == "www.duckduckgo.com" ||
@@ -266,34 +263,6 @@ SearchResponse parsePage(const std::string &html, const std::string &time, int m
     return response;
 }
 
-std::uint64_t retrySeconds(const std::optional<std::string> &header,
-                           std::chrono::system_clock::time_point wall) {
-    if (!header || header->empty() || header->size() > 128)
-        return 0;
-    if (std::all_of(header->begin(), header->end(),
-                    [](unsigned char c) { return c >= '0' && c <= '9'; })) {
-        std::uint64_t value = 0;
-        const auto parsed = std::from_chars(header->data(), header->data() + header->size(), value);
-        if (parsed.ec == std::errc::result_out_of_range)
-            return std::numeric_limits<std::uint64_t>::max();
-        return parsed.ec == std::errc{} ? value : 0;
-    }
-    for (unsigned char c : *header)
-        if (c < 32 || c >= 127)
-            return 0;
-    const auto date = curl_getdate(header->c_str(), nullptr);
-    const auto now =
-        std::chrono::duration_cast<std::chrono::seconds>(wall.time_since_epoch()).count();
-    if (date == static_cast<std::time_t>(-1) || now < 0 || now > 253402300799LL)
-        return 0;
-    const long double difference = static_cast<long double>(date) - static_cast<long double>(now);
-    if (difference <= 0)
-        return 0;
-    if (difference >= static_cast<long double>(std::numeric_limits<std::uint64_t>::max()))
-        return std::numeric_limits<std::uint64_t>::max();
-    return static_cast<std::uint64_t>(difference);
-}
-
 std::chrono::steady_clock::time_point deadline(std::chrono::steady_clock::time_point now,
                                                std::uint64_t seconds) {
     using Clock = std::chrono::steady_clock;
@@ -407,9 +376,11 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
     try {
         http = http_.get(call, cancel);
     } catch (...) {
-        http.error = "network_error";
+        http.error = HttpFailure::Network;
     }
     last_request_time_ = steady_();
+    if (http.status == 202 || http.status == 429)
+        http_.resetSession();
 
     if (http.cancelled || (cancel && cancel->isCancellationRequested())) {
         SearchResponse result;
@@ -418,9 +389,9 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
     }
 
     SearchResponse result;
-    if (!http.error.empty()) {
-        result = SearchResponse::failure(http.error == "timeout" ? SearchFailure::Timeout
-                                         : http.error == "response_too_large"
+    if (http.error != HttpFailure::None) {
+        result = SearchResponse::failure(http.error == HttpFailure::Timeout ? SearchFailure::Timeout
+                                         : http.error == HttpFailure::ResponseTooLarge
                                              ? SearchFailure::ResponseTooLarge
                                              : SearchFailure::NetworkError);
     } else if (http.status != 200) {
@@ -455,7 +426,7 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
              result.error == SearchFailure::Timeout) {
         failures_ = std::min(failures_ + 1, 7U);
         const auto local = std::min<std::uint64_t>(3600, std::uint64_t{60} << (failures_ - 1));
-        const auto server = retrySeconds(http.retry_after, wall_());
+        const auto server = infra::web::retrySeconds(http.retry_after, wall_());
         const auto wait = std::max(local, server);
         until_ = std::max(until_, deadline(steady_(), wait));
         last_error_ = result.error;
