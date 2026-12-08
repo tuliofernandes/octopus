@@ -34,8 +34,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         accept = self.headers.get("Accept", "")
         user_agent = self.headers.get("User-Agent", "")
         expected_headers = (
-            accept.startswith("text/html")
-            and (user_agent == "Octopus/1.0" or user_agent.startswith("Mozilla/"))
+            self.headers.get_all("Accept") == ["text/html"]
+            and self.headers.get_all("Accept-Language") == ["pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"]
+            and not any(
+                name.lower() in ("user-agent", "referer", "origin", "upgrade-insecure-requests")
+                or name.lower().startswith("sec-")
+                for name in self.headers
+            )
         ) if lite else (
             accept == "application/json, text/html;q=0.9"
             and self.headers.get("Accept-Language") == "en"

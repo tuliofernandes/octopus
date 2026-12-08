@@ -33,7 +33,6 @@ class DuckDuckGoLite final : public SearchEngine {
     bool suspended_ = false;
     Sleeper sleeper_;
     std::optional<std::chrono::steady_clock::time_point> last_request_time_;
-    std::string last_referer_ = "https://lite.duckduckgo.com/";
     std::mt19937 rng_{std::random_device{}()};
     std::mutex mutex_;
 };

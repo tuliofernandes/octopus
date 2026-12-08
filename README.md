@@ -221,7 +221,9 @@ runtime backend selector.
 ## Web search
 
 Interactive chat uses DuckDuckGo Lite for `web.search`: one HTTPS GET to
-`https://lite.duckduckgo.com/lite/` with browser-like request headers.
+`https://lite.duckduckgo.com/lite/`. The adapter explicitly sets only
+`Accept: text/html` and `Accept-Language: pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7`;
+no User-Agent, Referer or browser client-hint headers are set.
 Queries and filters are sent to that service. No API key, browser execution,
 proxy rotation, automatic retry, fallback, result-page fetch or pagination is
 used. Availability and automation limits are controlled by the service; this
@@ -247,8 +249,7 @@ An explicit no-results page yields an empty success; unknown layouts are errors.
 HTML changes, ad markup, and model interpretation remain limitations: a valid URL
 is not proof a passage supports every claim.
 
-The registry owns search state across turns. Successful queries update the
-owner-local referer. Requests are paced with 2.5–4.5 seconds of jitter between
+The registry owns search state across turns. Requests are paced with 2.5–4.5 seconds of jitter between
 requests; waiting observes cancellation. Cookies and reusable connections stay
 in memory per transport and are discarded after 202 or 429. After 202, 429,
 503, timeout or network

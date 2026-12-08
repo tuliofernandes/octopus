@@ -392,11 +392,11 @@ TEST_CASE("Lite HTML never expands an external file entity", "[web.search.lite]"
     }
 }
 
-TEST_CASE("Lite keeps navigation state private to each engine and contains 202",
+TEST_CASE("Lite sends exactly the configured headers across requests and engines",
           "[web.search.lite][session]") {
     Http first, second;
-    const std::string page =
-        "<html><div class='no-results__message'>No results found for x</div></html>";
+    const std::string page = "<html><div class='no-results__message'>No results "
+                             "found for x</div></html>";
     first.response = {200, page, {}, false};
     second.response = {202, "challenge", {}, false};
     auto tick = std::chrono::steady_clock::time_point(std::chrono::hours(100));
@@ -404,27 +404,19 @@ TEST_CASE("Lite keeps navigation state private to each engine and contains 202",
         tick += std::chrono::seconds(10);
         return tick;
     };
+    const std::vector<std::pair<std::string, std::string>> headers = {
+        {"Accept", "text/html"}, {"Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"}};
     DuckDuckGoLite a(first, clock_fixture, steady, {}, no_wait);
     DuckDuckGoLite b(second, clock_fixture, steady, {}, no_wait);
     REQUIRE(a.search(normalize({{"query", "private query & key"}}), nullptr).error ==
             SearchFailure::None);
+    CHECK(first.request.headers == headers);
     REQUIRE(a.search(normalize({{"query", "followup"}}), nullptr).error == SearchFailure::None);
-    const auto header = [&](const char *name) {
-        const auto it = std::find_if(first.request.headers.begin(), first.request.headers.end(),
-                                     [&](const auto &item) { return item.first == name; });
-        return it == first.request.headers.end() ? std::string{} : it->second;
-    };
-    CHECK(header("Referer") == "https://lite.duckduckgo.com/lite/?q=private+query+%26+key");
-    CHECK(header("Accept-Language").find("pt-BR") != std::string::npos);
-    CHECK(header("User-Agent").find("Mozilla/") == 0);
+    CHECK(first.request.headers == headers);
     const auto blocked = b.search(normalize({{"query", "other"}}), nullptr);
     CHECK(blocked.error == SearchFailure::RateLimited);
     CHECK(blocked.http_status == 202);
-    const auto referer = std::find_if(second.request.headers.begin(), second.request.headers.end(),
-                                      [](const auto &header) { return header.first == "Referer"; });
-    REQUIRE(referer != second.request.headers.end());
-    CHECK(referer->second == "https://lite.duckduckgo.com/");
-    CHECK(referer->second.find("private") == std::string::npos);
+    CHECK(second.request.headers == headers);
     CHECK(b.search(normalize({{"query", "other"}}), nullptr).error == SearchFailure::RateLimited);
     CHECK(second.calls == 1);
 }

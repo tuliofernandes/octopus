@@ -104,25 +104,6 @@ std::optional<std::string> unescape(const std::string &input) {
     return result;
 }
 
-std::string urlEncode(std::string_view input) {
-    std::string out;
-    out.reserve(input.size() * 3);
-    constexpr char hex[] = "0123456789ABCDEF";
-    for (unsigned char c : input) {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
-        } else if (c == ' ') {
-            out.push_back('+');
-        } else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 0x0F]);
-        }
-    }
-    return out;
-}
-
 std::optional<std::string> destination(std::string href) {
     constexpr std::string_view prefix = "//duckduckgo.com/l/?";
     constexpr std::string_view secure = "https://duckduckgo.com/l/?";
@@ -412,25 +393,10 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
         }
     }
 
-    /* Headers coerentes com navegação GET de um navegador real (sem Origin) */
     HttpRequest call{
         kEndpoint,
         {{"q", request.query}},
-        {{"User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
-                        "Gecko) Chrome/131.0.0.0 Safari/537.36"},
-         {"Accept",
-          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"},
-         {"Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"},
-         {"Referer", last_referer_},
-         {"Upgrade-Insecure-Requests", "1"},
-         {"Sec-Fetch-Dest", "document"},
-         {"Sec-Fetch-Mode", "navigate"},
-         {"Sec-Fetch-Site", "same-origin"},
-         {"Sec-Fetch-User", "?1"},
-         {"Sec-CH-UA",
-          "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\""},
-         {"Sec-CH-UA-Mobile", "?0"},
-         {"Sec-CH-UA-Platform", "\"Windows\""}}};
+        {{"Accept", "text/html"}, {"Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7"}}};
     if (request.time_range)
         call.query.emplace_back("df", *request.time_range == "day"     ? "d"
                                       : *request.time_range == "week"  ? "w"
@@ -473,13 +439,8 @@ SearchResponse DuckDuckGoLite::search(const SearchRequest &request,
 
     if (result.error == SearchFailure::None) {
         failures_ = 0;
-        /* Atualiza o Referer para simular navegação contínua na página de resultados */
-        last_referer_ = std::string(kEndpoint) + "?q=" + urlEncode(request.query);
         return result;
     }
-
-    /* Se caiu em challenge/202, reseta o Referer para a home do Lite na próxima tentativa */
-    last_referer_ = "https://lite.duckduckgo.com/";
 
     result.http_status = http.status;
     result.detail = (http.status ? "HTTP " + std::to_string(http.status) + "; " : "") +
