@@ -225,11 +225,23 @@ TEST_CASE("ask preserves builtin prompt bytes and roles", "[ask][instructions]")
           "You are Octopus, an AI agent for UNIX. The local operating system is " +
               std::string(host.sysname) + ". Tools execute locally on this computer.");
     CHECK(messages[1].role == octopus::llm::Role::Developer);
-    /* FNV-1a snapshot of the existing 3991-byte builtin developer instruction. */
+    /* FNV-1a snapshot of the 4756-byte builtin developer instruction. */
     std::uint64_t hash = 14695981039346656037ULL;
     for (unsigned char c : messages[1].content)
         hash = (hash ^ c) * 1099511628211ULL;
-    CHECK(messages[1].content.size() == 3991);
-    CHECK(hash == 0xf99f4858c3fe1a77ULL);
+    CHECK(messages[1].content.size() == 4756);
+    CHECK(hash == 0x8025062514208770ULL);
     CHECK(messages[2].role == octopus::llm::Role::User);
+}
+
+TEST_CASE("request guides focused os.exec recovery and completion", "[ask][instructions]") {
+    const auto request = octopus::makeConversationRequest({}, {});
+    REQUIRE(request.conversation.messages.size() == 2);
+    const auto &policy = request.conversation.messages[1];
+    REQUIRE(policy.role == octopus::llm::Role::Developer);
+    CHECK(policy.content.find("Each additional os.exec call must address a specific unresolved") !=
+          std::string::npos);
+    CHECK(policy.content.find("Do not rerun a successful command") != std::string::npos);
+    CHECK(policy.content.find("If it still fails, explain the limitation") != std::string::npos);
+    CHECK(policy.content.find("Never infer success or invent missing output") != std::string::npos);
 }

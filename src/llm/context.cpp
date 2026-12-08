@@ -5,6 +5,10 @@
 
 namespace octopus::llm {
 
+void setAvailableTools(Conversation &conversation, std::vector<tool::Definition> catalog) {
+    conversation.tools = std::move(catalog);
+}
+
 void appendUserInput(Conversation &conversation, std::string text) {
     conversation.messages.push_back({Role::User, std::move(text)});
 }

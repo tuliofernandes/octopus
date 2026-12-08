@@ -13,6 +13,7 @@ namespace octopus::chat {
 std::string builtinSystemInstruction(const std::optional<std::string> &host_os);
 std::string builtinDeveloperInstruction();
 std::string webSearchGuidance();
+std::string osExecGuidance();
 void appendBuiltinInstructions(llm::Conversation &, const std::optional<std::string> &host_os);
 void appendWebSearchGuidance(std::string &developer_instruction);
 void appendTurnInstructions(llm::Conversation &, bool has_search, const std::string &turn_time,

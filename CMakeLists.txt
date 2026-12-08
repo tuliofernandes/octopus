@@ -40,6 +40,7 @@ set(OCTOPUS_FORMAT_SOURCES
         test/tool/fixtures/stateful/main.cpp
         include/octopus/chat/instructions.hpp
         src/chat/instructions/builtin.cpp
+        src/chat/instructions/os_exec.cpp
         src/chat/instructions/web_search.cpp
         src/chat/instructions/turn.cpp
         include/octopus/chat/runtime.hpp
@@ -206,6 +207,7 @@ target_compile_options(octopus_llm PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_library(octopus_chat STATIC
         src/chat/runtime.cpp
         src/chat/instructions/builtin.cpp
+        src/chat/instructions/os_exec.cpp
         src/chat/instructions/web_search.cpp
         src/chat/instructions/turn.cpp)
 target_include_directories(octopus_chat PUBLIC include)

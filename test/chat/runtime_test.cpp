@@ -119,11 +119,20 @@ TEST_CASE("chat executes one call and passes its correlated result to the next "
         validateEmpty));
     octopus::tool::AllowAllSecurityPolicy policy;
     octopus::tool::Executor executor(registry, policy);
-    octopus::chat::Runtime chat(llm, registry, executor, {});
+    octopus::llm::CompletionRequest base;
+    base.conversation.tools.push_back(
+        {"stale", "tool", "must not be advertised", schema, {}, {{"type", "object"}}});
+    octopus::chat::Runtime chat(llm, registry, executor, base);
     auto result = chat.turn("please call", nullptr);
     REQUIRE(result.hasValue());
     CHECK(result.value().response.text == "done");
     REQUIRE(compiler.requests.size() == 2);
+    for (const auto &request : compiler.requests) {
+        REQUIRE(request.tools.size() == 1);
+        CHECK(request.tools.front().identity() == "misc.hello");
+        CHECK(request.tools.front().description == "hello");
+        CHECK(request.tools.front().parameters == schema);
+    }
     const auto &messages = compiler.requests[1].messages;
     REQUIRE(messages.size() == 3);
     CHECK(messages[1].tool_calls[0].id == messages[2].tool_call_id);

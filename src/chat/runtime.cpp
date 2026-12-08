@@ -209,16 +209,16 @@ llm::CompletionRequest makeTurnRequest(const llm::CompletionRequest &base,
     appendTurnInstructions(request.conversation, has_search, turn_time, remaining_searches,
                            finalizing);
     llm::appendConversation(request.conversation, history);
-    request.conversation.tools = std::move(catalog);
     if (finalizing) {
-        request.conversation.tools.clear();
+        catalog.clear();
     } else if (has_search && remaining_searches == 0) {
-        auto &tools = request.conversation.tools;
+        auto &tools = catalog;
         tools.erase(
             std::remove_if(tools.begin(), tools.end(),
                            [](const auto &tool) { return tool.identity() == "web.search"; }),
             tools.end());
     }
+    llm::setAvailableTools(request.conversation, std::move(catalog));
     request.cancellation = cancellation;
     return request;
 }
