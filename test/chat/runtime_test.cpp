@@ -1,3 +1,4 @@
+#include "../integration/permission_probe_check.hpp"
 #include "octopus/chat/runtime.hpp"
 #include "octopus/cli/chat.hpp"
 
@@ -313,6 +314,28 @@ TEST_CASE("chat ends the turn after a denial and skips subsequent calls") {
         CHECK(history[1].tool_calls[i].id == history[2 + i].tool_call_id);
     CHECK(nlohmann::json::parse(history[2].content).at("status") == "success");
     CHECK(nlohmann::json::parse(history[3].content).at("status") == "denied");
+    const auto matches = octopus::test::matchesPermissionResult(
+        chat.history(), history[3], "misc.hello", nlohmann::json::object(), false);
+    REQUIRE(matches);
+    CHECK_FALSE(octopus::test::matchesPermissionResult(chat.history(), history[3], "misc.other",
+                                                       nlohmann::json::object(), false));
+    CHECK_FALSE(octopus::test::matchesPermissionResult(chat.history(), history[3], "misc.hello",
+                                                       {{"unexpected", true}}, false));
+    auto wrong_id = history[3];
+    wrong_id.tool_call_id = "unmatched";
+    CHECK_FALSE(octopus::test::matchesPermissionResult(chat.history(), wrong_id, "misc.hello",
+                                                       nlohmann::json::object(), false));
+    CHECK(octopus::test::permissionProbePassed(false, result.status, matches, false, 1, false, 1,
+                                               compiler.requests.size()));
+    CHECK_FALSE(
+        octopus::test::permissionProbePassed(false, result.status, matches, false, 1, false, 1, 2));
+    CHECK_FALSE(
+        octopus::test::permissionProbePassed(false, result.status, matches, false, 1, true, 1, 1));
+    CHECK(octopus::test::permissionProbePassed(true, octopus::chat::TurnStatus::Completed, true,
+                                               true, 1, true, 1, 2));
+    CHECK_FALSE(octopus::test::permissionProbePassed(true, octopus::chat::TurnStatus::Completed,
+                                                     true, false, 1, true, 1, 2));
+
     CHECK(nlohmann::json::parse(history[4].content).at("status") == "cancelled");
     auto next = chat.turn("next", nullptr);
     REQUIRE(next.hasValue());

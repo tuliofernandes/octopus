@@ -2,6 +2,7 @@
 #include "octopus/chat/runtime.hpp"
 #include "octopus/cli/ask.hpp"
 #include "octopus/inference/backend/llama_cpp_backend.hpp"
+#include "permission_probe_check.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -24,6 +25,24 @@ class RecordingCompiler final : public octopus::llm::PromptCompiler {
     const octopus::llm::PromptCompiler &inner_;
 };
 
+class RecordingBackend final : public octopus::llm::InferenceBackend {
+  public:
+    explicit RecordingBackend(octopus::llm::InferenceBackend &inner) : inner_(inner) {}
+
+    octopus::llm::InferenceResult generate(const octopus::llm::CompiledPrompt &prompt,
+                                           const octopus::llm::GenerationOptions &generation,
+                                           const octopus::llm::CancellationToken *cancellation,
+                                           octopus::llm::CompletionSink *sink) override {
+        ++generations;
+        return inner_.generate(prompt, generation, cancellation, sink);
+    }
+
+    std::size_t generations = 0;
+
+  private:
+    octopus::llm::InferenceBackend &inner_;
+};
+
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4 && argc != 5) {
         std::cerr << "usage: tool_call_probe MODEL TOOL_ROOT [os.exec|uptime|permission-allow "
@@ -35,7 +54,8 @@ int main(int argc, char **argv) {
     RecordingCompiler compiler(qwen.modelIntegration().compiler());
     octopus::llm::ModelIntegration model(qwen.modelIntegration().capabilities(), compiler,
                                          qwen.modelIntegration().parser());
-    octopus::llm::Runtime llm(model, backend);
+    RecordingBackend recording_backend(backend);
+    octopus::llm::Runtime llm(model, recording_backend);
     octopus::tool::Registry registry;
     octopus::tool::loadTools(registry, argv[2]);
 
@@ -43,17 +63,22 @@ int main(int argc, char **argv) {
         bool allow = false;
         std::string expected;
         mutable unsigned requests = 0;
+        const RecordingBackend *backend = nullptr;
+        mutable std::size_t generations_at_request = 0;
 
         octopus::tool::ApprovalDecision
         request(const octopus::tool::ApprovalRequest &request,
                 const octopus::core::CancellationToken *) const override {
             ++requests;
+            generations_at_request = backend->generations;
             return allow && request.identity == "os.exec" &&
                            request.arguments == nlohmann::json{{"command", expected}}
                        ? octopus::tool::ApprovalDecision::Allow
                        : octopus::tool::ApprovalDecision::Deny;
         }
     } requester;
+
+    requester.backend = &recording_backend;
 
     const bool permission_probe = argc == 5 && (std::string(argv[3]) == "permission-allow" ||
                                                 std::string(argv[3]) == "permission-deny");
@@ -88,6 +113,7 @@ int main(int argc, char **argv) {
                           "\nDo not call any other tool. If denied, stop.",
                       nullptr);
         bool observed = false;
+        bool continuation = false;
         for (const auto &message : chat.history().messages) {
             if (message.role != octopus::llm::Role::Tool)
                 continue;
@@ -95,23 +121,24 @@ int main(int argc, char **argv) {
             bool included = false;
             for (const auto &prompt : compiler.prompts)
                 included |= prompt.find(message.content) != std::string::npos;
-            const bool expected_status =
-                requester.allow ? payload.at("status") == "success" && payload.contains("output") &&
-                                      payload.at("output").at("exit_code") == 0
-                                : payload.at("status") == "denied" && payload.contains("error") &&
-                                      payload.at("error").at("code") == "permission_denied";
-            observed |= expected_status && included && !message.tool_call_id.empty();
+            const bool matched = octopus::test::matchesPermissionResult(
+                chat.history(), message, "os.exec", {{"command", requester.expected}},
+                requester.allow);
+            observed |= matched;
+            continuation |= matched && included;
             std::cout << "permission: id=" << message.tool_call_id
                       << " included_in_prompt=" << included << " payload=" << payload.dump()
                       << '\n';
         }
         const bool marker_exists = std::filesystem::exists(marker);
-        std::cout << "requests=" << requester.requests << " marker=" << marker_exists << '\n';
+        std::cout << "requests=" << requester.requests << " marker=" << marker_exists
+                  << " generations_at_request=" << requester.generations_at_request
+                  << " generations=" << recording_backend.generations << '\n';
         if (!result)
             std::cerr << "turn: " << result.error() << '\n';
-        return result && observed &&
-                       (requester.allow ? requester.requests == 1 : requester.requests > 0) &&
-                       marker_exists == requester.allow
+        return octopus::test::permissionProbePassed(
+                   requester.allow, result.status, observed, continuation, requester.requests,
+                   marker_exists, requester.generations_at_request, recording_backend.generations)
                    ? 0
                    : 1;
     }
