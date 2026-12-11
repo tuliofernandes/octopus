@@ -1,10 +1,9 @@
 #pragma once
 
-#include "octopus/llm/contracts.hpp"
+#include "octopus/llm/backend.hpp"
 
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace octopus::inference {
 
@@ -14,6 +13,8 @@ namespace octopus::inference {
 struct LlamaCppBackendOptions {
     std::string model_path;
     int n_gpu_layers = 99;
+    /* The first backend sets process-wide native logging. This also disables
+     * native performance collection for this instance. */
     bool quiet = true;
 };
 

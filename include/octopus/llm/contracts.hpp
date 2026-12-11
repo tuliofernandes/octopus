@@ -1,8 +1,8 @@
 #pragma once
 
-#include "octopus/llm/types.hpp"
+#include "octopus/llm/backend.hpp"
 
-#include <string>
+#include <string_view>
 #include <vector>
 
 namespace octopus::llm {
@@ -13,40 +13,16 @@ struct ModelCapabilities {
     bool reasoning = false;
 };
 
-struct CompiledPrompt {
-    std::string text;
-    std::vector<std::string> stop_strings;
+/**
+ * Static model metadata used at composition time. The model integration
+ * supplies the compiler and parser for this profile.
+ */
+struct ModelProfile {
+    std::string_view default_model_path;
+    ModelCapabilities capabilities;
 };
 
-using CompileResult = Result<CompiledPrompt>;
 using ParseResult = Result<AssistantResponse>;
-
-struct TemplateMessage {
-    std::string role;
-    std::string content;
-    std::vector<tool::Call> tool_calls{};
-    std::string tool_call_id{};
-};
-
-enum class TemplateReasoningPolicy {
-    ModelDefault,
-    Disabled,
-};
-
-struct ChatTemplateRequest {
-    std::vector<TemplateMessage> messages;
-    bool add_generation_prompt = true;
-    TemplateReasoningPolicy reasoning = TemplateReasoningPolicy::ModelDefault;
-    std::vector<tool::Definition> tools{};
-};
-
-using TemplateRenderResult = Result<std::string>;
-
-class PromptCompiler {
-  public:
-    virtual ~PromptCompiler() = default;
-    virtual CompileResult compile(const Conversation &conversation) const = 0;
-};
 
 class AssistantResponseParser {
   public:
@@ -57,23 +33,6 @@ class AssistantResponseParser {
                               const std::vector<tool::Definition> &) const {
         return parse(completion);
     }
-};
-
-class InferenceBackend {
-  public:
-    virtual ~InferenceBackend() = default;
-    virtual InferenceResult generate(const CompiledPrompt &prompt,
-                                     const GenerationOptions &generation,
-                                     const CancellationToken *cancellation,
-                                     CompletionSink *sink) = 0;
-};
-
-class ChatTemplateEngine {
-  public:
-    virtual ~ChatTemplateEngine() = default;
-    /* The engine may borrow request storage only for this blocking call. Results */
-    /* own rendered text and never expose backend-native handles or string views. */
-    virtual TemplateRenderResult render(const ChatTemplateRequest &request) const = 0;
 };
 
 /**

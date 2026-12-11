@@ -2,6 +2,7 @@
 
 #include "octopus/llm/context.hpp"
 #include "tool_batch.hpp"
+#include "turn_finalization.hpp"
 #include "turn_request.hpp"
 
 #include <exception>
@@ -13,14 +14,14 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                          const ToolTrace &trace, const GenerationTrace &generation_trace) {
     llm::appendUserInput(history_, text);
     bool accepted = false;
-    std::size_t rounds = 0;
-    SearchTurnPolicy search_policy(registry_);
+    ToolDispatch dispatcher(registry_, executor_, round_limit_, next_id_);
+    const auto &search_policy = dispatcher.searchPolicy();
     TurnFinalization finalization;
     const auto turn_time = turnTime(clock_);
 
     while (true) {
         const bool search_limit = search_policy.exhausted();
-        const bool finalizing = accepted && (search_limit || rounds >= round_limit_);
+        const bool finalizing = accepted && (search_limit || dispatcher.roundLimitReached());
         auto request =
             makeTurnRequest(base_, history_, search_policy, turn_time, finalizing, cancellation);
 
@@ -99,36 +100,35 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
             return {TurnStatus::Completed, std::move(completion)};
         }
 
-        if (rounds++ >= round_limit_) {
+        const auto batch = dispatcher.dispatch(
+            response.tool_calls, cancellation, observer,
+            [&](const auto &calls) {
+                llm::appendAssistantResponse(history_, response.text, calls);
+                accepted = true;
+            },
+            [&](const auto &call, const auto &result) {
+                finalization.remember(result);
+                const auto encoded = llm::appendToolResult(history_, result);
+                if (trace) {
+                    try {
+                        trace(call, nlohmann::json::parse(encoded), result.duration);
+                    } catch (...) {
+                    }
+                }
+            });
+
+        if (batch == BatchStatus::RoundLimit) {
             if (!accepted)
                 llm::discardLastMessage(history_);
             return {TurnStatus::InterruptedBudget,
                     llm::CompletionResult::failure("tool round limit reached")};
         }
 
-        /**
-         * The runtime, not the model parser, assigns session-unique IDs. The
-         * assistant calls and their tool results share these IDs in history.
-         */
-        for (auto &call : response.tool_calls)
-            call.id = "call-" + std::to_string(next_id_++);
-
-        llm::appendAssistantResponse(history_, response.text, response.tool_calls);
-        accepted = true;
-
-        /**
-         * Record a result for every accepted call, even when cancellation or
-         * denial prevents later calls from executing.
-         */
-        const auto batch =
-            executeToolBatch(response.tool_calls, history_, registry_, executor_, search_policy,
-                             finalization, cancellation, observer, trace);
-
-        if (batch.cancelled || (cancellation && cancellation->isCancellationRequested())) {
+        if (batch == BatchStatus::Cancelled) {
             return {TurnStatus::Cancelled,
                     llm::CompletionResult::success({{}, llm::FinishReason::Cancelled, 0})};
         }
-        if (batch.denied)
+        if (batch == BatchStatus::Denied)
             return {TurnStatus::Denied, std::move(completion)};
         if (search_policy.terminalMessage()) {
             const auto &terminal_message = *search_policy.terminalMessage();

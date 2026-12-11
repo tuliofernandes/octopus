@@ -21,9 +21,10 @@ std::vector<std::string> argvToStrings(int argc, char **argv) {
 }
 
 template <typename Integration>
-int runWithModel(const octopus::CliOptions &options, const std::string &model_path,
-                 const std::string &command) {
-    octopus::inference::LlamaCppBackend backend({model_path, options.n_gpu_layers, options.quiet});
+int runWithModel(const octopus::CliOptions &options, const std::string &command) {
+    const auto &profile = Integration::profile();
+    octopus::inference::LlamaCppBackend backend(
+        {std::string(profile.default_model_path), options.n_gpu_layers, options.quiet});
     Integration integration(backend);
     octopus::llm::Runtime runtime(integration.modelIntegration(), backend);
     if (options.mode != octopus::CliMode::Interactive) {
@@ -49,8 +50,7 @@ int main(int argc, char **argv) {
     const auto &options = cli.options;
     switch (options.model) {
     case octopus::CliModel::Qwen35:
-        return runWithModel<octopus::models::alibaba::qwen3_5::Qwen35Integration>(
-            options, octopus::models::alibaba::qwen3_5::kDefaultModelPath, argv[0]);
+        return runWithModel<octopus::models::alibaba::qwen3_5::Qwen35Integration>(options, argv[0]);
     }
 
     return 1;

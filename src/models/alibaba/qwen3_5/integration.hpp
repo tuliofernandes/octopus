@@ -33,9 +33,13 @@ class Qwen35Integration final {
     Qwen35Integration(Qwen35Integration &&) = delete;
     Qwen35Integration &operator=(Qwen35Integration &&) = delete;
 
+    static constexpr const llm::ModelProfile &profile() noexcept { return kProfile; }
+
     const llm::ModelIntegration &modelIntegration() const noexcept { return integration_; }
 
   private:
+    static constexpr llm::ModelProfile kProfile{kDefaultModelPath, {true, false, false}};
+
     Qwen35PromptCompiler compiler_;
     Qwen35ResponseParser parser_;
     llm::ModelIntegration integration_;

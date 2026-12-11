@@ -1,6 +1,7 @@
 #include "turn_request.hpp"
 
 #include "octopus/chat/instructions.hpp"
+#include "octopus/chat/request.hpp"
 #include "octopus/llm/context.hpp"
 
 #include <ctime>
@@ -8,6 +9,16 @@
 #include <sstream>
 
 namespace octopus::chat {
+
+llm::CompletionRequest makeConversationRequest(llm::GenerationOptions generation,
+                                               const llm::Conversation &history,
+                                               const std::optional<std::string> &host_os) {
+    llm::CompletionRequest request;
+    request.generation = generation;
+    appendBuiltinInstructions(request.conversation, host_os);
+    llm::appendConversation(request.conversation, history);
+    return request;
+}
 
 std::string turnTime(const std::function<std::string()> &clock) {
     try {

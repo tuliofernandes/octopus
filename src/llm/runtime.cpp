@@ -20,15 +20,9 @@ CompletionResult Runtime::completeStreaming(const CompletionRequest &request,
 }
 
 CompletionResult Runtime::completeImpl(const CompletionRequest &request, CompletionSink *sink) {
-    const auto validation = validateGenerationOptions(request.generation);
-    if (!validation.ok) {
-        return CompletionResult::failure(validation.error);
-    }
-
-    const auto compiled = integration_.compiler().compile(request.conversation);
+    const auto compiled = compilePrompt(request, integration_.compiler());
     if (!compiled.hasValue()) {
-        return CompletionResult::failure(compiled.error().empty() ? "prompt compilation failed"
-                                                                  : compiled.error());
+        return CompletionResult::failure(compiled.error());
     }
 
     const auto generated =

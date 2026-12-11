@@ -96,19 +96,17 @@ CPU short requests are operational; the CPU long-context promotion gate exceeded
 its time limit. See the [Qwen3.5 notes](src/models/alibaba/qwen3_5/README.md)
 for template, capability, and verification details.
 
-The previously verified 4B artifact can be downloaded for explicit probes with:
+Run `./setup.sh` from the product root to download the default 9B Q8_0
+and the 4B Q4_K_M used for evaluation into `models/` (about 12.3 GB total).
+The script uses `curl` and `sha256sum`, and checks the pinned SHA-256 hashes
+before publishing downloads. It skips matching files and leaves mismatched
+local files in place.
 
-```bash
-hf download unsloth/Qwen3.5-4B-GGUF Qwen3.5-4B-Q4_K_M.gguf \
-  --revision 720bb031aae5488eae5d6a78768e6d826662b2ae \
-  --local-dir ./models
-echo "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4  models/Qwen3.5-4B-Q4_K_M.gguf" \
-  | sha256sum -c -
-```
-
-That 4B file is 2,740,937,888 bytes. Its base model license is Apache-2.0. Model
-weights remain separately licensed local artifacts and are ignored by Git; do
-not package or commit them.
+Qwen publishes the base models. The
+[9B GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) and
+[4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) used here are
+Unsloth quantizations hosted on Hugging Face. Model weights remain separately
+licensed local artifacts and are ignored by Git.
 
 In historical HIP verification on this host, 4B short requests used about 2.9 GiB peak RSS and
 about 3.0 GiB additional RX 7800 XT VRAM; CPU fallback used about 4.0 GiB peak
@@ -117,19 +115,26 @@ is needed for this text-only phase.
 
 ## Build
 
+Prepare the checkout and install the pinned Conan version once.
+
 ```bash
 git submodule update --init --recursive
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -r requirements-build.txt
-cmake --preset=ci-ninja-debug
-cmake --build ./build
 ```
 
-Build only the executable with:
+Run a clean Debug build of `octo` and its native tool modules.
 
 ```bash
-cmake --build ./build --target octo
+./build.sh
 ```
+
+The script replaces the entire `build/` directory, including any nested preset
+builds. It reuses the checkout's `.conan2` cache. The executable is `build/octo`.
+Chat fixtures and opt-in GGUF evaluation are documented in [test/eval](test/eval/README.md).
+
+Use `cmake --build build --target octo` for incremental builds. Tests and probes
+use a separate test-enabled configure command below.
 
 ## Run
 
@@ -209,8 +214,12 @@ design is developed.
 
 ## Test
 
+Enable the test and probe targets before running the test suite or the opt-in
+probes documented below.
+
 ```bash
-cmake --build ./build --target octopus_tests
+cmake --preset ci-ninja-debug -DBUILD_TESTING=ON
+cmake --build build
 ctest -C Debug --test-dir build --output-on-failure
 ```
 

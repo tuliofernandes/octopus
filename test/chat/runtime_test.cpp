@@ -1,5 +1,6 @@
 #include "../integration/permission_probe_check.hpp"
 #include "octopus/chat/instructions.hpp"
+#include "octopus/chat/request.hpp"
 #include "octopus/chat/runtime.hpp"
 #include "octopus/cli/chat.hpp"
 
@@ -280,6 +281,8 @@ TEST_CASE("chat preserves completed results and cancels later calls") {
 }
 
 TEST_CASE("chat ends the turn after a denial and skips subsequent calls") {
+    std::vector<std::string> events;
+
     struct BatchParser : octopus::llm::AssistantResponseParser {
         octopus::llm::ParseResult parse(const octopus::llm::RawCompletion &raw) const override {
             if (raw.text == "call")
@@ -293,16 +296,35 @@ TEST_CASE("chat ends the turn after a denial and skips subsequent calls") {
     } parser;
 
     struct DenySecond : octopus::tool::SecurityPolicy {
+        explicit DenySecond(std::vector<std::string> &events) : events(events) {}
+
+        std::vector<std::string> &events;
         mutable int calls = 0;
 
         octopus::tool::AuthorizationDecision
-        authorize(const octopus::tool::Definition &, const octopus::tool::Call &,
+        authorize(const octopus::tool::Definition &, const octopus::tool::Call &call,
                   const octopus::core::CancellationToken *) const override {
+            events.push_back("authorize " + call.id);
             return {++calls == 2 ? octopus::tool::ApprovalDecision::Deny
                                  : octopus::tool::ApprovalDecision::Allow,
                     ""};
         }
-    } policy;
+    } policy(events);
+
+    struct Observer : octopus::tool::ActivityObserver {
+        explicit Observer(std::vector<std::string> &events) : events(events) {}
+
+        std::vector<std::string> &events;
+
+        void started(const octopus::tool::ActivityStart &event) override {
+            events.push_back("start " + event.call_id);
+        }
+
+        void finished(const octopus::tool::ActivityStart &event,
+                      const octopus::tool::Result &) override {
+            events.push_back("finish " + event.call_id);
+        }
+    } observer(events);
 
     Compiler compiler;
     Backend backend;
@@ -312,12 +334,24 @@ TEST_CASE("chat ends the turn after a denial and skips subsequent calls") {
     int executions = 0;
     REQUIRE(registry.add({"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
                          [&](const auto &, const auto *) {
+                             events.push_back("execute");
                              ++executions;
                              return octopus::tool::Outcome::success("done");
                          }));
     octopus::tool::Executor executor(registry, policy);
     octopus::chat::Runtime chat(llm, registry, executor, {});
-    auto result = chat.turn("first", nullptr);
+    bool trace_follows_history = true;
+    auto result = chat.turn("first", nullptr, nullptr, &observer,
+                            [&](const auto &call, const auto &payload, auto) {
+                                const auto &message = chat.history().messages.back();
+                                trace_follows_history &= message.tool_call_id == call.id &&
+                                                         message.content == payload.dump();
+                                events.push_back("trace " + call.id);
+                            });
+    CHECK(trace_follows_history);
+    CHECK(events == std::vector<std::string>{"authorize call-1", "start call-1", "execute",
+                                             "finish call-1", "trace call-1", "authorize call-2",
+                                             "trace call-2", "trace call-3"});
     REQUIRE(backend.calls == 1);
     CHECK(result.status == octopus::chat::TurnStatus::Denied);
     CHECK(executions == 1);
@@ -2105,7 +2139,7 @@ TEST_CASE("finalization consumes typed evidence without knowing tool output fiel
     CHECK(result.value().response.text.find("opaque_field") == std::string::npos);
 }
 
-TEST_CASE("chat composes tool-owned guidance only for the effective catalog") {
+TEST_CASE("chat composes tool-owned guidance only for the effective catalog", "[prompt]") {
     Compiler compiler;
     Parser parser;
     Backend backend;
@@ -2118,8 +2152,7 @@ TEST_CASE("chat composes tool-owned guidance only for the effective catalog") {
         [](const auto &, const auto *) { return octopus::tool::Outcome::success("hello"); }));
     octopus::tool::AllowAllSecurityPolicy policy;
     octopus::tool::Executor executor(registry, policy);
-    octopus::llm::CompletionRequest base;
-    octopus::chat::appendBuiltinInstructions(base.conversation, std::nullopt);
+    auto base = octopus::chat::makeConversationRequest({}, {}, std::nullopt);
     base.conversation.tools.push_back({"stale",
                                        "tool",
                                        "stale",
@@ -2131,6 +2164,12 @@ TEST_CASE("chat composes tool-owned guidance only for the effective catalog") {
     REQUIRE(chat.turn("greet", nullptr));
     REQUIRE(chat.turn("follow up", nullptr));
     REQUIRE(compiler.requests.size() == 3);
+    const auto &follow_up_request = compiler.requests.back();
+    REQUIRE(follow_up_request.messages.size() >= 2);
+    CHECK(follow_up_request.messages[1].role == octopus::llm::Role::Developer);
+    CHECK(follow_up_request.messages[1].content.find(
+              "recall it from the conversation without calling tools.") != std::string::npos);
+
     for (std::size_t i = 0; i < compiler.requests.size(); ++i) {
         const auto &request = compiler.requests[i];
         std::size_t guidance_count = 0;
@@ -2147,8 +2186,25 @@ TEST_CASE("chat composes tool-owned guidance only for the effective catalog") {
             }
         }
         CHECK(guidance_count == (i == 1 ? 0 : 1));
-        CHECK(request.tools.empty() == (i == 1));
+        REQUIRE(request.tools.size() == (i == 1 ? 0 : 1));
+        if (i != 1)
+            CHECK(request.tools.front().identity() == "misc.hello");
     }
+    const auto &continuation = compiler.requests[1].messages;
+    REQUIRE(continuation.size() >= 3);
+    const auto &proposal = continuation[continuation.size() - 2];
+    CHECK(proposal.role == octopus::llm::Role::Assistant);
+    REQUIRE(proposal.tool_calls.size() == 1);
+    CHECK(continuation.back().role == octopus::llm::Role::Tool);
+    CHECK(continuation.back().tool_call_id == proposal.tool_calls.front().id);
+
+    const auto &follow_up = compiler.requests[2].messages;
+    REQUIRE(follow_up.size() >= 2);
+    CHECK(follow_up[follow_up.size() - 2].role == octopus::llm::Role::Assistant);
+    CHECK(follow_up[follow_up.size() - 2].content == "done");
+    CHECK(follow_up.back().role == octopus::llm::Role::User);
+    CHECK(follow_up.back().content == "follow up");
+
     for (const auto &message : chat.history().messages)
         CHECK(message.content.find(guidance) == std::string::npos);
 }

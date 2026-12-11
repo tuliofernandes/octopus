@@ -201,10 +201,13 @@ TEST_CASE("Qwen3.5 preserves supplied arguments for validation", "[qwen35]") {
     CHECK(result.value().tool_calls[0].arguments.contains("extra"));
 }
 
-TEST_CASE("Qwen3.5 compiler passes catalog and correlated history to template", "[qwen35]") {
+TEST_CASE("Qwen3.5 compiler passes catalog and correlated history to template",
+          "[qwen35][prompt]") {
     FakeTemplateEngine engine(octopus::llm::TemplateRenderResult::success("compiled"));
     octopus::models::alibaba::qwen3_5::Qwen35Integration qwen(engine);
-    auto conversation = policyConversation();
+    octopus::llm::CompletionRequest request{policyConversation(), {}};
+    auto &conversation = request.conversation;
+    const auto &compiler = qwen.modelIntegration().compiler();
     const nlohmann::json schema = {{"type", "object"},
                                    {"properties", nlohmann::json::object()},
                                    {"additionalProperties", false}};
@@ -215,12 +218,23 @@ TEST_CASE("Qwen3.5 compiler passes catalog and correlated history to template", 
                                      {{"one", "misc.hello_world", nlohmann::json::object()}},
                                      {}});
     conversation.messages.push_back({octopus::llm::Role::Tool, "result", {}, "one"});
-    REQUIRE(qwen.modelIntegration().compiler().compile(conversation).hasValue());
+    REQUIRE(octopus::llm::compilePrompt(request, compiler).hasValue());
     REQUIRE(engine.last_request.tools.size() == 1);
     CHECK(engine.last_request.tools[0].identity() == "misc.hello_world");
     REQUIRE(engine.last_request.messages.size() == 4);
+    REQUIRE(engine.last_request.messages[2].tool_calls.size() == 1);
     CHECK(engine.last_request.messages[2].tool_calls[0].id == "one");
     CHECK(engine.last_request.messages[3].role == "tool");
+    CHECK(engine.last_request.messages[3].tool_call_id == "one");
+
+    conversation.tools.clear();
+    REQUIRE(octopus::llm::compilePrompt(request, compiler).hasValue());
+    CHECK(engine.last_request.tools.empty());
+    REQUIRE(engine.last_request.messages.size() == 4);
+    REQUIRE(engine.last_request.messages[2].tool_calls.size() == 1);
+    CHECK(engine.last_request.messages[2].tool_calls[0].identity == "misc.hello_world");
+    CHECK(engine.last_request.messages[2].tool_calls[0].id == "one");
+    CHECK(engine.last_request.messages[3].content == "result");
     CHECK(engine.last_request.messages[3].tool_call_id == "one");
 }
 
@@ -281,6 +295,7 @@ day
 }
 
 TEST_CASE("Qwen3.5 default model identifies the configured 9B GGUF", "[qwen35]") {
-    CHECK(std::string(octopus::models::alibaba::qwen3_5::kDefaultModelPath) ==
-          "./models/Qwen3.5-9B-Q8_0.gguf");
+    using octopus::models::alibaba::qwen3_5::Qwen35Integration;
+
+    CHECK(Qwen35Integration::profile().default_model_path == "./models/Qwen3.5-9B-Q8_0.gguf");
 }

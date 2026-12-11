@@ -1,9 +1,10 @@
 #include "octopus/cli/ask.hpp"
 
-#include "octopus/chat/instructions.hpp"
+#include "octopus/chat/request.hpp"
 #include "octopus/cli/terminal_renderer.hpp"
 #include "octopus/llm/context.hpp"
 
+#include <optional>
 #include <ostream>
 #include <string>
 #include <sys/utsname.h>
@@ -23,24 +24,16 @@ bool completionFailed(const llm::CompletionResult &completion) { return !complet
 
 llm::CompletionRequest makeConversationRequest(const CliOptions &options,
                                                const llm::Conversation &conversation) {
-    llm::CompletionRequest request;
-    /* Keep the conversation structured as long as possible. Rendering to one */
-    /* model-specific prompt string happens later in the backend. */
     struct utsname host;
     const auto host_os =
         uname(&host) == 0 ? std::optional<std::string>(host.sysname) : std::nullopt;
-    chat::appendBuiltinInstructions(request.conversation, host_os);
-    llm::appendConversation(request.conversation, conversation);
-    /* CLI requests are deterministic and conservative for now: useful for */
-    /* testing, reproducibility, and reducing small-model repetition. */
-    request.generation.max_tokens = options.n_predict;
-    request.generation.sampler_profile = llm::SamplerProfile::Deterministic;
-    request.generation.quiet = options.quiet;
-    request.generation.repeat_last_n = kAskRepeatLastN;
-    request.generation.repeat_penalty = kAskRepeatPenalty;
-    request.generation.frequency_penalty = 0.0F;
-    request.generation.presence_penalty = 0.0F;
-    return request;
+
+    llm::GenerationOptions generation;
+    generation.max_tokens = options.n_predict;
+    generation.quiet = options.quiet;
+    generation.repeat_last_n = kAskRepeatLastN;
+    generation.repeat_penalty = kAskRepeatPenalty;
+    return chat::makeConversationRequest(generation, conversation, host_os);
 }
 
 llm::CompletionRequest makeAskRequest(const CliOptions &options) {

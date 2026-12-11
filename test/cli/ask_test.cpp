@@ -98,6 +98,37 @@ TEST_CASE("ask options build a model-neutral completion request", "[ask]") {
     CHECK(octopus::llm::repeatPenaltyEnabled(request.generation));
 }
 
+TEST_CASE("plain conversation requests append history without advertising its tools",
+          "[ask][prompt]") {
+    using namespace octopus;
+
+    llm::Conversation history;
+    history.messages = {{llm::Role::User, "first"},
+                        {llm::Role::Assistant, "answer"},
+                        {llm::Role::User, "follow up"}};
+    history.tools.push_back(
+        {"fixture", "lookup", "lookup", {{"type", "object"}}, {}, {{"type", "string"}}});
+    CliOptions options;
+    options.n_predict = 32;
+    options.quiet = false;
+
+    const auto request = makeConversationRequest(options, history);
+
+    const auto &messages = request.conversation.messages;
+    REQUIRE(messages.size() == 5);
+    CHECK(messages[0].role == llm::Role::System);
+    CHECK(messages[1].role == llm::Role::Developer);
+    for (std::size_t i = 0; i < history.messages.size(); ++i) {
+        CHECK(messages[i + 2].role == history.messages[i].role);
+        CHECK(messages[i + 2].content == history.messages[i].content);
+    }
+    CHECK(request.conversation.tools.empty());
+    CHECK(history.tools.size() == 1);
+    CHECK(request.generation.max_tokens == 32);
+    CHECK_FALSE(request.generation.quiet);
+    CHECK(request.cancellation == nullptr);
+}
+
 TEST_CASE("generation options validate repeat penalty policy", "[ask]") {
     octopus::llm::GenerationOptions options;
     CHECK(octopus::llm::validateGenerationOptions(options).ok);
@@ -142,6 +173,12 @@ TEST_CASE("one-shot ask prints only successful completion text", "[ask]") {
     CHECK(result.exit_code == 0);
     CHECK(harness.compiler.calls == 1);
     CHECK(harness.backend.calls == 1);
+    const auto &conversation = harness.compiler.last_conversation;
+    REQUIRE(conversation.messages.size() == 3);
+    CHECK(conversation.messages[1].role == octopus::llm::Role::Developer);
+    CHECK(conversation.messages[1].content.find(
+              "When the conversation already answers the request") != std::string::npos);
+    CHECK(conversation.tools.empty());
     CHECK(harness.compiler.last_conversation.messages.back().content == "Say hello");
     CHECK(harness.backend.last_prompt.text == "compiled");
     CHECK(harness.backend.last_generation.repeat_last_n == 64);

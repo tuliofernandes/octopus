@@ -73,6 +73,8 @@ catch_discover_tests(octopus_tool_tests PROPERTIES TIMEOUT 20)
 target_sources(octopus_tests PRIVATE chat/runtime_test.cpp)
 target_link_libraries(octopus_tests PRIVATE octopus_chat)
 
+add_subdirectory(eval)
+
 add_executable(octopus_tool_call_probe EXCLUDE_FROM_ALL integration/tool_call_probe.cpp)
 add_dependencies(octopus_tool_call_probe ${OCTOPUS_TOOL_TARGETS})
 target_include_directories(octopus_tool_call_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)

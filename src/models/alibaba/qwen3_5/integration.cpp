@@ -47,14 +47,12 @@ std::string combinedPolicy(const std::vector<llm::Message> &messages) {
     return output.str();
 }
 
-struct MessageCompilation {
-    std::vector<llm::TemplateMessage> messages;
-    std::string error;
-};
+llm::Result<llm::ChatTemplateRequest> makeTemplateRequest(const llm::Conversation &conversation) {
+    using TemplateRequestResult = llm::Result<llm::ChatTemplateRequest>;
+    llm::ChatTemplateRequest request;
+    request.reasoning = llm::TemplateReasoningPolicy::Disabled;
+    request.messages.reserve(conversation.messages.size());
 
-MessageCompilation makeTemplateMessages(const llm::Conversation &conversation) {
-    MessageCompilation result;
-    result.messages.reserve(conversation.messages.size());
     /**
      * The Qwen template receives leading system and developer instructions
      * as one system message, while retaining their role labels in the text.
@@ -66,8 +64,8 @@ MessageCompilation makeTemplateMessages(const llm::Conversation &conversation) {
     for (const auto &message : conversation.messages) {
         if (isPolicyRole(message.role)) {
             if (conversation_started) {
-                result.error = "Qwen3.5 requires system and developer messages to be leading";
-                return result;
+                return TemplateRequestResult::failure(
+                    "Qwen3.5 requires system and developer messages to be leading");
             }
             policy_messages.push_back(message);
             continue;
@@ -76,44 +74,38 @@ MessageCompilation makeTemplateMessages(const llm::Conversation &conversation) {
         if (!conversation_started) {
             conversation_started = true;
             if (!policy_messages.empty()) {
-                result.messages.push_back({"system", combinedPolicy(policy_messages)});
+                request.messages.push_back({"system", combinedPolicy(policy_messages)});
             }
         }
 
         has_user_query = has_user_query || message.role == llm::Role::User;
-        result.messages.push_back({templateRoleName(message.role), message.content,
-                                   message.tool_calls, message.tool_call_id});
+        request.messages.push_back({templateRoleName(message.role), message.content,
+                                    message.tool_calls, message.tool_call_id});
     }
 
     if (!has_user_query) {
-        result.messages.clear();
-        result.error = "Qwen3.5 conversation requires a user query";
+        return TemplateRequestResult::failure("Qwen3.5 conversation requires a user query");
     }
-    return result;
+
+    request.tools = conversation.tools;
+    return TemplateRequestResult::success(std::move(request));
 }
 
 } /* namespace */
 
 llm::CompileResult Qwen35PromptCompiler::compile(const llm::Conversation &conversation) const {
-    auto compiled_messages = makeTemplateMessages(conversation);
-    if (!compiled_messages.error.empty()) {
-        return llm::CompileResult::failure(std::move(compiled_messages.error));
+    const auto request = makeTemplateRequest(conversation);
+    if (!request.hasValue()) {
+        return llm::CompileResult::failure(request.error());
     }
 
-    /**
-     * Forward the structured messages and tool catalog to the model
-     * template engine. The llama.cpp adapter converts them into native
-     * template inputs; the GGUF template determines their prompt syntax.
-     */
-    const auto templated =
-        template_engine_.render({std::move(compiled_messages.messages), true,
-                                 llm::TemplateReasoningPolicy::Disabled, conversation.tools});
+    auto templated = template_engine_.render(request.value());
     if (!templated.hasValue()) {
         return llm::CompileResult::failure("Qwen3.5 chat template rendering failed: " +
                                            templated.error());
     }
 
-    return llm::CompileResult::success({templated.value(), std::vector<std::string>{kEndOfTurn}});
+    return llm::CompileResult::success({std::move(templated.value()), {kEndOfTurn}});
 }
 
 llm::ParseResult Qwen35ResponseParser::parse(const llm::RawCompletion &completion) const {
@@ -236,6 +228,6 @@ llm::ParseResult Qwen35ResponseParser::parse(const llm::RawCompletion &completio
 
 Qwen35Integration::Qwen35Integration(const llm::ChatTemplateEngine &template_engine)
     : compiler_(template_engine), parser_(),
-      integration_({true, false, false}, compiler_, parser_) {}
+      integration_(profile().capabilities, compiler_, parser_) {}
 
 } /* namespace octopus::models::alibaba::qwen3_5 */

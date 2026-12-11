@@ -28,6 +28,21 @@
 namespace octopus::inference {
 namespace {
 
+class LlamaRuntime final {
+  public:
+    explicit LlamaRuntime(bool quiet) {
+        if (quiet) {
+            llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+        }
+        llama_backend_init();
+    }
+
+    ~LlamaRuntime() { llama_backend_free(); }
+
+    LlamaRuntime(const LlamaRuntime &) = delete;
+    LlamaRuntime &operator=(const LlamaRuntime &) = delete;
+};
+
 llm::InferenceResult backendError(std::string message) {
     return llm::InferenceResult::failure(std::move(message));
 }
@@ -175,11 +190,11 @@ struct LlamaCppBackend::Impl {
     explicit Impl(LlamaCppBackendOptions init_options)
         : options(std::move(init_options)), model(nullptr, llama_model_free),
           chat_templates(nullptr) {
-        if (options.quiet) {
-            llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
-        }
-
-        ggml_backend_load_all();
+        /**
+         * Keep the shared native runtime alive until process exit. Destroying
+         * one adapter must leave the resources used by other adapters valid.
+         */
+        static const LlamaRuntime runtime(options.quiet);
 
         llama_model_params model_params = llama_model_default_params();
         model_params.n_gpu_layers = options.n_gpu_layers;
@@ -215,6 +230,12 @@ struct LlamaCppBackend::Impl {
                                   const llm::GenerationOptions &generation,
                                   const llm::CancellationToken *cancellation,
                                   llm::CompletionSink *sink) {
+        if (const auto validation = llm::validateGenerationOptions(generation); !validation.ok) {
+            return backendError(validation.error);
+        }
+        if (cancellationRequested(cancellation)) {
+            return llm::InferenceResult::success({{}, llm::FinishReason::Cancelled, 0});
+        }
         if (model == nullptr) {
             return backendError("unable to load model: " + options.model_path);
         }
@@ -291,14 +312,17 @@ struct LlamaCppBackend::Impl {
         while (result.generated_tokens < generation.max_tokens) {
             if (cancellationRequested(cancellation)) {
                 result.finish_reason = llm::FinishReason::Cancelled;
-                result.text = stop_detector.text();
-                emitText(sink, text_buffer.flush(result.text));
-                return llm::InferenceResult::success(std::move(result));
+                break;
             }
 
             /* The first decode evaluates the full prompt. Later iterations evaluate */
             /* the single token sampled in the previous loop. */
-            if (llama_decode(ctx.get(), batch)) {
+            const int decode_status = llama_decode(ctx.get(), batch);
+            if (cancellationRequested(cancellation)) {
+                result.finish_reason = llm::FinishReason::Cancelled;
+                break;
+            }
+            if (decode_status != 0) {
                 return backendError("failed to evaluate llama batch");
             }
 
@@ -322,7 +346,6 @@ struct LlamaCppBackend::Impl {
             /* marker wins over repetition heuristics. */
             if (stop_detector.append(piece)) {
                 result.finish_reason = llm::FinishReason::Stop;
-                emitText(sink, text_buffer.flush(stop_detector.text()));
                 break;
             }
 
@@ -331,7 +354,6 @@ struct LlamaCppBackend::Impl {
                 /* let the caller print the cleaned answer. */
                 stop_detector.truncate(loop_detector.trimSize());
                 result.finish_reason = llm::FinishReason::LoopDetected;
-                emitText(sink, text_buffer.flush(stop_detector.text()));
                 break;
             }
 
@@ -344,6 +366,10 @@ struct LlamaCppBackend::Impl {
 
         result.text = stop_detector.text();
         emitText(sink, text_buffer.flush(result.text));
+        if (result.finish_reason == llm::FinishReason::MaxTokens &&
+            cancellationRequested(cancellation)) {
+            result.finish_reason = llm::FinishReason::Cancelled;
+        }
         return llm::InferenceResult::success(std::move(result));
     }
 

@@ -1,8 +1,7 @@
 #include "tool_batch.hpp"
 
-#include "octopus/llm/context.hpp"
-
 namespace octopus::chat {
+
 namespace {
 
 void notifyRejection(const tool::Registry &registry, const tool::Call &call,
@@ -23,41 +22,45 @@ void notifyRejection(const tool::Registry &registry, const tool::Call &call,
 
 } /* namespace */
 
-BatchResult executeToolBatch(const std::vector<tool::Call> &calls, llm::Conversation &history,
-                             const tool::Registry &registry, const tool::Executor &executor,
-                             SearchTurnPolicy &policy, TurnFinalization &finalization,
-                             const core::CancellationToken *cancel,
-                             tool::ActivityObserver *observer, const ToolTrace &trace) {
-    BatchResult batch;
+BatchStatus ToolDispatch::dispatch(std::vector<tool::Call> &calls,
+                                   const core::CancellationToken *cancel,
+                                   tool::ActivityObserver *observer, const Accepted &accepted,
+                                   const ResultSink &result_sink) {
+    if (roundLimitReached())
+        return BatchStatus::RoundLimit;
+    ++rounds_;
+
+    for (auto &call : calls)
+        call.id = "call-" + std::to_string(next_id_++);
+    accepted(calls);
+
+    auto status = BatchStatus::Dispatched;
     for (const auto &call : calls) {
-        const bool skipped = batch.cancelled || batch.denied;
+        const bool skipped = status != BatchStatus::Dispatched;
         auto result = [&]() -> tool::Result {
             if (skipped)
                 return {call.id, tool::Status::Cancelled, std::nullopt,
                         tool::Error::common(tool::CommonError::Cancelled)};
-            auto admission = policy.admit(call, cancel);
+            auto admission = search_policy_.admit(call, cancel);
             if (admission.rejection) {
                 if (admission.notify_activity)
-                    notifyRejection(registry, call, *admission.rejection, observer);
+                    notifyRejection(registry_, call, *admission.rejection, observer);
                 return std::move(*admission.rejection);
             }
-            return executor.execute(call, cancel, observer);
+            return executor_.execute(call, cancel, observer);
         }();
         if (!skipped) {
-            policy.observe(call, result);
-            batch.cancelled = result.status == tool::Status::Cancelled;
-            batch.denied = result.status == tool::Status::Denied;
+            search_policy_.observe(call, result);
+            if (result.status == tool::Status::Cancelled)
+                status = BatchStatus::Cancelled;
+            else if (result.status == tool::Status::Denied)
+                status = BatchStatus::Denied;
         }
-        finalization.remember(result);
-        const auto encoded = llm::appendToolResult(history, result);
-        if (trace) {
-            try {
-                trace(call, nlohmann::json::parse(encoded), result.duration);
-            } catch (...) {
-            }
-        }
+        result_sink(call, result);
     }
-    return batch;
+    if (status == BatchStatus::Cancelled || (cancel && cancel->isCancellationRequested()))
+        return BatchStatus::Cancelled;
+    return status;
 }
 
 } /* namespace octopus::chat */

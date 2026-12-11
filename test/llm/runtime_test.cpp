@@ -131,6 +131,30 @@ TEST_CASE("borrowed runtime types remain immovable", "[llm]") {
     STATIC_REQUIRE_FALSE(std::is_move_constructible_v<octopus::llm::Runtime>);
 }
 
+TEST_CASE("prompt compilation checks generation options before calling the model compiler",
+          "[llm][prompt]") {
+    using namespace octopus::llm;
+
+    std::vector<std::string> events;
+    RecordingCompiler compiler(events, CompileResult::failure(""));
+    CompletionRequest request;
+
+    SECTION("invalid options skip the compiler") {
+        request.generation.max_tokens = 0;
+        const auto result = compilePrompt(request, compiler);
+        REQUIRE_FALSE(result.hasValue());
+        CHECK(result.error() == "max_tokens must be positive");
+        CHECK(events.empty());
+    }
+
+    SECTION("an empty compiler error receives a diagnostic") {
+        const auto result = compilePrompt(request, compiler);
+        REQUIRE_FALSE(result.hasValue());
+        CHECK(result.error() == "prompt compilation failed");
+        CHECK(events == std::vector<std::string>{"compile"});
+    }
+}
+
 TEST_CASE("runtime compiles, generates, and parses in order", "[llm]") {
     std::vector<std::string> events;
     RecordingCompiler compiler(events, compiledPrompt());

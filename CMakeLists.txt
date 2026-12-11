@@ -66,6 +66,7 @@ set(OCTOPUS_FORMAT_SOURCES
         src/chat/search_turn_policy.cpp
         src/chat/turn_finalization.hpp
         src/chat/turn_finalization.cpp
+        include/octopus/chat/request.hpp
         src/chat/turn_request.hpp
         src/chat/turn_request.cpp
         src/chat/tool_batch.hpp
@@ -103,9 +104,11 @@ set(OCTOPUS_FORMAT_SOURCES
         include/octopus/cli/terminal_input.hpp
         include/octopus/cli/terminal_renderer.hpp
         include/octopus/inference/backend/llama_cpp_backend.hpp
+        include/octopus/llm/backend.hpp
         include/octopus/llm/completion.hpp
         include/octopus/llm/context.hpp
         include/octopus/llm/contracts.hpp
+        include/octopus/llm/prompt.hpp
         include/octopus/llm/runtime.hpp
         include/octopus/llm/types.hpp
         src/cli/cli.cpp
@@ -120,6 +123,7 @@ set(OCTOPUS_FORMAT_SOURCES
         src/inference/backend/llama_cpp_backend.cpp
         src/llm/completion.cpp
         src/llm/context.cpp
+        src/llm/prompt.cpp
         src/llm/runtime.cpp
         src/models/alibaba/qwen3_5/integration.cpp
         src/models/alibaba/qwen3_5/integration.hpp
@@ -238,6 +242,7 @@ get_property(OCTOPUS_TOOL_TARGETS GLOBAL PROPERTY OCTOPUS_TOOL_TARGETS)
 add_library(octopus_llm STATIC
         src/llm/completion.cpp
         src/llm/context.cpp
+        src/llm/prompt.cpp
         src/llm/runtime.cpp)
 target_include_directories(octopus_llm PUBLIC include)
 target_link_libraries(octopus_llm PUBLIC octopus_tool)

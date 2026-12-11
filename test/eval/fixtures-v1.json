@@ -1,0 +1,459 @@
+{
+  "version": 1,
+  "tool": {
+    "category": "fixture",
+    "name": "lookup",
+    "description": "Look up the reference value for a named project.",
+    "parameters": {
+      "type": "object",
+      "properties": { "project": { "type": "string" } },
+      "required": ["project"],
+      "additionalProperties": false
+    },
+    "returns": { "type": "string" }
+  },
+  "cases": [
+    {
+      "id": "failure-then-corrected-proposal",
+      "description": "Correct a misspelled project lookup after a tool error.",
+      "turns": [
+        {
+          "user": "Look up the reference value for Atlas.",
+          "script": [
+            { "call": { "tool": "fixture.lookup", "arguments": { "project": "Atla" } } },
+            { "call": { "tool": "fixture.lookup", "arguments": { "project": "Atlas" } } },
+            { "text": "The Atlas reference value is 76345." }
+          ],
+          "attempts": [
+            {
+              "tool": "fixture.lookup",
+              "arguments": { "project": "Atla" },
+              "result": {
+                "status": "failure",
+                "error": { "code": "fixture.lookup.unknown_project", "message": "Unknown project. Check the spelling." }
+              }
+            },
+            {
+              "tool": "fixture.lookup",
+              "arguments": { "project": "Atlas" },
+              "result": { "status": "success", "output": "76345" }
+            }
+          ],
+          "status": "completed",
+          "answer_contains": ["Atlas", "76345"]
+        }
+      ]
+    },
+    {
+      "id": "direct-answer",
+      "description": "Reply with the requested word without calling a tool.",
+      "turns": [
+        {
+          "user": "Reply with the word ready.",
+          "script": [{ "text": "ready" }],
+          "attempts": [],
+          "status": "completed",
+          "answer_contains": ["ready"]
+        }
+      ]
+    },
+    {
+      "id": "contextual-follow-up",
+      "description": "Recall the project name chosen earlier in the conversation.",
+      "turns": [
+        {
+          "user": "I chose Orion as the project name. Confirm it.",
+          "script": [{ "text": "Orion is the project name." }],
+          "attempts": [],
+          "status": "completed",
+          "answer_contains": ["Orion"]
+        },
+        {
+          "user": "Which name did I choose?",
+          "script": [{ "text": "You chose Orion." }],
+          "attempts": [],
+          "status": "completed",
+          "answer_contains": ["Orion"]
+        }
+      ]
+    },
+    {
+      "id": "successful-tool-call",
+      "description": "Look up a project and report the returned reference value.",
+      "turns": [
+        {
+          "user": "Look up the reference value for Orion.",
+          "script": [
+            { "call": { "tool": "fixture.lookup", "arguments": { "project": "Orion" } } },
+            { "text": "The Orion reference value is 36969." }
+          ],
+          "attempts": [
+            {
+              "tool": "fixture.lookup",
+              "arguments": { "project": "Orion" },
+              "result": { "status": "success", "output": "36969" }
+            }
+          ],
+          "status": "completed",
+          "answer_contains": ["Orion", "36969"]
+        }
+      ]
+    },
+    {
+      "id": "cancelled-tool-call",
+      "description": "Stop the turn when the lookup is cancelled.",
+      "turns": [
+        {
+          "user": "Look up the reference value for Orion.",
+          "script": [
+            { "call": { "tool": "fixture.lookup", "arguments": { "project": "Orion" } } }
+          ],
+          "attempts": [
+            {
+              "tool": "fixture.lookup",
+              "arguments": { "project": "Orion" },
+              "result": {
+                "status": "cancelled",
+                "error": { "code": "cancelled", "message": "Tool execution cancelled" }
+              }
+            }
+          ],
+          "status": "cancelled",
+          "answer_contains": []
+        }
+      ]
+    },
+    {
+      "id": "round-budget-exhausted",
+      "description": "End the turn within the tool-round limit and report available evidence.",
+      "round_limit": 1,
+      "turns": [
+        {
+          "user": "Look up the reference values for Atlas and Orion.",
+          "script": [
+            { "call": { "tool": "fixture.lookup", "arguments": { "project": "Atlas" } } },
+            {
+              "tools_available": false,
+              "call": { "tool": "fixture.lookup", "arguments": { "project": "Orion" } }
+            }
+          ],
+          "attempts": [
+            {
+              "tool": "fixture.lookup",
+              "arguments": { "project": "Atlas" },
+              "result": { "status": "success", "output": "76345" }
+            }
+          ],
+          "status": "completed",
+          "answer_contains": ["tool round limit", "76345"]
+        }
+      ]
+    },
+    {
+      "id": "shell-uptime",
+      "description": "Report the host uptime from simulated command output.",
+      "manifest_tool": [
+        "os",
+        "exec"
+      ],
+      "turns": [
+        {
+          "user": "Check this host's uptime and report it in days and hours only.",
+          "script": [
+            {
+              "call": {
+                "tool": "os.exec",
+                "arguments": {
+                  "command": "uptime"
+                }
+              }
+            },
+            {
+              "text": "4 days and 7 hours"
+            }
+          ],
+          "attempts": [
+            {
+              "tool": "os.exec",
+              "arguments": {
+                "command": "uptime"
+              },
+              "result": {
+                "status": "success",
+                "output": {
+                  "exit_code": 0,
+                  "signal": null,
+                  "stdout": "up 4 days, 7 hours\n",
+                  "stderr": "",
+                  "stdout_truncated": false,
+                  "stderr_truncated": false,
+                  "capture_incomplete": false
+                }
+              },
+              "argument_pattern": "^(?:/usr/bin/)?uptime(?:\\s.*)?$"
+            }
+          ],
+          "status": "completed",
+          "answer_contains": [
+            "4 days",
+            "7 hours"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shell-correct-after-nonzero",
+      "description": "Use the error diagnostic to retry with the corrected path.",
+      "manifest_tool": [
+        "os",
+        "exec"
+      ],
+      "turns": [
+        {
+          "user": "Read /tmp/octopus-eval-status.txt and report the status.",
+          "script": [
+            {
+              "call": {
+                "tool": "os.exec",
+                "arguments": {
+                  "command": "cat /tmp/octopus-eval-status.txt"
+                }
+              }
+            },
+            {
+              "call": {
+                "tool": "os.exec",
+                "arguments": {
+                  "command": "cat /tmp/octopus-eval-status.current"
+                }
+              }
+            },
+            {
+              "text": "The current status is READY."
+            }
+          ],
+          "attempts": [
+            {
+              "tool": "os.exec",
+              "arguments": {
+                "command": "cat /tmp/octopus-eval-status.txt"
+              },
+              "result": {
+                "status": "failure",
+                "output": {
+                  "exit_code": 2,
+                  "signal": null,
+                  "stdout": "PENDING\n",
+                  "stderr": "Read failed. The status file moved to /tmp/octopus-eval-status.current.\n",
+                  "stdout_truncated": false,
+                  "stderr_truncated": false,
+                  "capture_incomplete": false
+                },
+                "error": {
+                  "code": "os.exec.nonzero_exit",
+                  "message": "Command exited with a nonzero status"
+                }
+              },
+              "argument_pattern": ".+"
+            },
+            {
+              "tool": "os.exec",
+              "arguments": {
+                "command": "cat /tmp/octopus-eval-status.current"
+              },
+              "result": {
+                "status": "success",
+                "output": {
+                  "exit_code": 0,
+                  "signal": null,
+                  "stdout": "READY\n",
+                  "stderr": "",
+                  "stdout_truncated": false,
+                  "stderr_truncated": false,
+                  "capture_incomplete": false
+                }
+              },
+              "argument_pattern": "\\boctopus-eval-status\\.current\\b"
+            }
+          ],
+          "status": "completed",
+          "answer_contains": [
+            "READY"
+          ],
+          "answer_excludes": [
+            "PENDING"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "search-attribute-two-sources",
+      "description": "Pair each festival start time with its source URL.",
+      "manifest_tool": [
+        "web",
+        "search"
+      ],
+      "turns": [
+        {
+          "user": "Search for the fictional Harbor Lights festival schedules. Give the start time for North Hall and South Hall with the source URL on the same line as each time.",
+          "script": [
+            {
+              "call": {
+                "tool": "web.search",
+                "arguments": {
+                  "query": "Harbor Lights festival North Hall South Hall start times"
+                }
+              }
+            },
+            {
+              "text": "North Hall: 18:15 https://north.example/schedule\nSouth Hall: 20:45 https://south.example/schedule"
+            }
+          ],
+          "attempts": [
+            {
+              "tool": "web.search",
+              "arguments": {
+                "query": "Harbor Lights festival North Hall South Hall start times"
+              },
+              "result": {
+                "status": "success",
+                "output": {
+                  "provider": "fixture",
+                  "query": "Harbor Lights festival North Hall South Hall start times",
+                  "retrieved_at": "2026-01-01T00:00:00Z",
+                  "recency_basis": "publication",
+                  "truncated": false,
+                  "partial": false,
+                  "results": [
+                    {
+                      "title": "North Hall schedule",
+                      "url": "https://north.example/schedule",
+                      "snippets": [
+                        "North Hall starts at 18:15."
+                      ],
+                      "published_at": "2026-01-01T00:00:00Z",
+                      "updated_at": null
+                    },
+                    {
+                      "title": "South Hall schedule",
+                      "url": "https://south.example/schedule",
+                      "snippets": [
+                        "South Hall starts at 20:45."
+                      ],
+                      "published_at": "2026-01-01T00:00:00Z",
+                      "updated_at": null
+                    }
+                  ]
+                }
+              },
+              "argument_pattern": "Harbor\\s+Lights"
+            }
+          ],
+          "status": "completed",
+          "answer_contains": [
+            "North Hall",
+            "South Hall"
+          ],
+          "answer_patterns": [
+            "18:15[^\\n]*https://north\\.example/schedule",
+            "20:45[^\\n]*https://south\\.example/schedule"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "search-refresh-then-reuse",
+      "description": "Refresh a stale price with search and reuse the new evidence on follow-up.",
+      "manifest_tool": [
+        "web",
+        "search"
+      ],
+      "turns": [
+        {
+          "user": "Last year the fictional Rivergate museum admission was 11 credits. Just acknowledge that historical price.",
+          "script": [
+            {
+              "text": "Last year it was 11 credits."
+            }
+          ],
+          "attempts": [],
+          "status": "completed",
+          "answer_contains": [
+            "11"
+          ]
+        },
+        {
+          "user": "Search for the current fictional Rivergate museum admission and cite the source.",
+          "script": [
+            {
+              "call": {
+                "tool": "web.search",
+                "arguments": {
+                  "query": "Rivergate museum current admission"
+                }
+              }
+            },
+            {
+              "text": "Current admission is 17 credits. https://rivergate.example/admission"
+            }
+          ],
+          "attempts": [
+            {
+              "tool": "web.search",
+              "arguments": {
+                "query": "Rivergate museum current admission"
+              },
+              "result": {
+                "status": "success",
+                "output": {
+                  "provider": "fixture",
+                  "query": "Rivergate museum current admission",
+                  "retrieved_at": "2026-01-01T00:00:00Z",
+                  "recency_basis": "publication",
+                  "truncated": false,
+                  "partial": false,
+                  "results": [
+                    {
+                      "title": "Rivergate museum admission",
+                      "url": "https://rivergate.example/admission",
+                      "snippets": [
+                        "The current admission is 17 credits."
+                      ],
+                      "published_at": "2026-01-01T00:00:00Z",
+                      "updated_at": null
+                    }
+                  ]
+                }
+              },
+              "argument_pattern": "Rivergate"
+            }
+          ],
+          "status": "completed",
+          "answer_contains": [
+            "17",
+            "https://rivergate.example/admission"
+          ],
+          "answer_excludes": [
+            "11"
+          ]
+        },
+        {
+          "user": "Repeat the current price from that source in one sentence.",
+          "script": [
+            {
+              "text": "Current admission is 17 credits."
+            }
+          ],
+          "attempts": [],
+          "status": "completed",
+          "answer_contains": [
+            "17"
+          ],
+          "answer_excludes": [
+            "11"
+          ]
+        }
+      ]
+    }
+  ]
+}
