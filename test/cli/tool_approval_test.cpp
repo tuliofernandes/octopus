@@ -144,10 +144,12 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
     bool no_color = false;
     bool dumb_terminal = false;
     bool deny = false;
+    bool second_request = false;
     SECTION("color terminal") {}
     SECTION("NO_COLOR") { no_color = true; }
     SECTION("dumb terminal") { dumb_terminal = true; }
     SECTION("denied request leaves a blank line before next prompt") { deny = true; }
+    SECTION("consecutive requests open a fresh response window") { second_request = true; }
 
     struct Terminal {
         int master = -1;
@@ -206,6 +208,14 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
         const auto decision = requester.request({identity, permissions, arguments}, nullptr);
         if (deny)
             std::cout << "> " << std::flush;
+        if (second_request) {
+            const std::string next_identity = "example.read";
+            const std::vector<std::string> next_permissions{"example.read"};
+            const nlohmann::json next_arguments{{"label", "second fixture"}};
+            if (requester.request({next_identity, next_permissions, next_arguments}, nullptr) !=
+                tool::ApprovalDecision::Allow)
+                _exit(3);
+        }
         const int after_in = fcntl(STDIN_FILENO, F_GETFL);
         const int after_out = fcntl(STDOUT_FILENO, F_GETFL);
         _exit(decision == (deny ? tool::ApprovalDecision::Deny : tool::ApprovalDecision::Allow) &&
@@ -246,7 +256,9 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
             normalized += ch;
     REQUIRE(normalized.size() >= expected.size());
     REQUIRE(normalized.compare(0, expected.size(), expected) == 0);
-    REQUIRE(write(terminal.master, deny ? "n\n" : "y\n", 2) == 2);
+    const std::string_view reply = second_request ? "y\nordinary text\n" : (deny ? "n\n" : "y\n");
+    REQUIRE(write(terminal.master, reply.data(), reply.size()) ==
+            static_cast<ssize_t>(reply.size()));
     if (deny) {
         std::string after;
         while (after.find("> ") == std::string::npos &&
@@ -264,6 +276,24 @@ TEST_CASE("approval displays a long command when terminal descriptors share flag
         const auto echoed = after.find("n\r\n");
         REQUIRE(echoed != std::string::npos);
         CHECK(after.find("\r\n> ", echoed + 3) != std::string::npos);
+    }
+    if (second_request) {
+        std::string next;
+        while (next.find(prompt_end) == std::string::npos &&
+               std::chrono::steady_clock::now() < deadline) {
+            pollfd descriptor{terminal.master, POLLIN, 0};
+            const int ready = poll(&descriptor, 1, 100);
+            if (ready <= 0)
+                continue;
+            char buffer[256];
+            const auto size = read(terminal.master, buffer, sizeof(buffer));
+            if (size <= 0)
+                break;
+            next.append(buffer, static_cast<std::size_t>(size));
+        }
+        REQUIRE(next.find("second fixture") != std::string::npos);
+        REQUIRE(next.find(prompt_end) != std::string::npos);
+        REQUIRE(write(terminal.master, "y\n", 2) == 2);
     }
     int status = 0;
     pid_t waited = 0;

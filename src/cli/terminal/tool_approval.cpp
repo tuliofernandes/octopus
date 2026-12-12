@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <poll.h>
+#include <termios.h>
 #include <unistd.h>
 
 namespace octopus {
@@ -108,6 +109,31 @@ bool isCancelled(const core::CancellationToken *token) {
     return token && token->isCancellationRequested();
 }
 
+std::string approvalAction(const tool::ApprovalRequest &request,
+                           const TerminalCapabilities &capabilities) {
+    if (request.identity == "os.exec" && request.arguments.is_object() &&
+        request.arguments.contains("command") && request.arguments.at("command").is_string()) {
+        TerminalTextStyle style;
+        style.code = true;
+        const auto header = approvalLine({{"Allow ", {}},
+                                          {"os.exec", style},
+                                          {" tool call to run the following system command?", {}}},
+                                         capabilities);
+        const auto command = approvalLine(
+            {{"$ " + displayCommand(request.arguments.at("command")), {}}}, capabilities);
+        return header + "\n" + command + "\n";
+    }
+    return approvalLine(
+               {{"Allow tool " + escapedJson(request.identity) + " to run with these arguments?",
+                 {}}},
+               capabilities) +
+           "\n" + approvalLine({{escapedJson(request.arguments), {}}}, capabilities) + "\n";
+}
+
+std::string approvalAnswerPrompt(const TerminalCapabilities &capabilities) {
+    return approvalLine({{"[y/N]: ", {}}}, capabilities);
+}
+
 } /* namespace */
 
 tool::ApprovalDecision ApprovalBridge::request(const tool::ApprovalRequest &request,
@@ -119,24 +145,7 @@ tool::ApprovalDecision ApprovalBridge::request(const tool::ApprovalRequest &requ
 
 std::string formatApprovalRequest(const tool::ApprovalRequest &request,
                                   const TerminalCapabilities &capabilities) {
-    if (request.identity == "os.exec" && request.arguments.is_object() &&
-        request.arguments.contains("command") && request.arguments.at("command").is_string()) {
-        TerminalTextStyle style;
-        style.code = true;
-        const auto header = approvalLine({{"Allow ", {}},
-                                          {"os.exec", style},
-                                          {" tool call to run the following system command?", {}}},
-                                         capabilities);
-        const auto command = approvalLine(
-            {{"$ " + displayCommand(request.arguments.at("command")), {}}}, capabilities);
-        return header + "\n" + command + "\n" + approvalLine({{"[y/N]: ", {}}}, capabilities);
-    }
-    return approvalLine(
-               {{"Allow tool " + escapedJson(request.identity) + " to run with these arguments?",
-                 {}}},
-               capabilities) +
-           "\n" + approvalLine({{escapedJson(request.arguments), {}}}, capabilities) + "\n" +
-           approvalLine({{"[y/N]: ", {}}}, capabilities);
+    return approvalAction(request, capabilities) + approvalAnswerPrompt(capabilities);
 }
 
 tool::ApprovalDecision
@@ -148,29 +157,42 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
         !isatty(STDOUT_FILENO))
         return tool::ApprovalDecision::Deny;
 
-    std::string prompt;
+    std::string action, answer_prompt;
     try {
-        prompt = formatApprovalRequest(request, capabilities_);
+        action = approvalAction(request, capabilities_);
+        answer_prompt = approvalAnswerPrompt(capabilities_);
     } catch (...) {
         return tool::ApprovalDecision::Deny;
     }
     renderer_.beginApproval();
-    out_ << prompt << cli_detail::responseBackgroundPrefix(capabilities_)
+    out_ << action << std::flush;
+    if (!out_)
+        return tool::ApprovalDecision::Deny;
+
+    /**
+     * Discard queued input once the action is visible. Display the answer
+     * prompt only after opening this request's response window.
+     */
+    const int flushed = tcflush(STDIN_FILENO, TCIFLUSH);
+    if (isCancelled(token))
+        return tool::ApprovalDecision::Cancel;
+    if (flushed != 0)
+        return tool::ApprovalDecision::Deny;
+
+    out_ << answer_prompt << cli_detail::responseBackgroundPrefix(capabilities_)
          << cli_detail::mutedForegroundPrefix(capabilities_) << std::flush;
     if (!out_)
         return tool::ApprovalDecision::Deny;
 
     tool::ApprovalDecision decision = tool::ApprovalDecision::Deny;
-    bool input_unavailable = false;
     {
         /**
          * stdin and stdout can share file status flags, so change them only while reading.
          */
         ScopedNonblockingInput input_mode;
-        input_unavailable = !input_mode.active();
         std::string answer;
         bool too_long = false;
-        while (!input_unavailable) {
+        while (input_mode.active()) {
             if (isCancelled(token)) {
                 decision = tool::ApprovalDecision::Cancel;
                 break;
@@ -184,7 +206,7 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
             }
             if (!ready)
                 continue;
-            if (descriptor.revents & (POLLERR | POLLNVAL))
+            if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))
                 break;
             char byte;
             const ssize_t size = read(STDIN_FILENO, &byte, 1);
@@ -194,8 +216,10 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
                 break;
             }
             if (byte == '\n') {
-                if (!too_long &&
-                    (answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"))
+                if (isCancelled(token))
+                    decision = tool::ApprovalDecision::Cancel;
+                else if (!too_long &&
+                         (answer == "y" || answer == "Y" || answer == "yes" || answer == "YES"))
                     decision = tool::ApprovalDecision::Allow;
                 break;
             }
@@ -207,7 +231,7 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
     }
     if (capabilities_.sgr_attributes)
         out_ << "\x1b[0m";
-    if (input_unavailable || decision != tool::ApprovalDecision::Allow)
+    if (decision != tool::ApprovalDecision::Allow)
         out_ << '\n' << std::flush;
     if (show_spinner_ && decision != tool::ApprovalDecision::Cancel)
         renderer_.startSpinner();
