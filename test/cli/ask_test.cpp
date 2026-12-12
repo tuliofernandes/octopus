@@ -1,3 +1,4 @@
+#include "models/alibaba/qwen3_5/integration.hpp"
 #include "octopus/cli/ask.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -217,6 +218,32 @@ TEST_CASE("one-shot ask remains raw while sanitizing terminal controls", "[ask]"
     CHECK(result.exit_code == 0);
     CHECK(out.str() == "# Markdown\n]52;c;secret text\n");
     CHECK(out.str().find('\x1b') == std::string::npos);
+}
+
+TEST_CASE("one-shot ask rejects structured calls from the response parser", "[ask]") {
+    namespace qwen = octopus::models::alibaba::qwen3_5;
+    std::string text;
+    SECTION("only a call") {}
+    SECTION("text accompanying a call") { text = "I'll look it up.\n"; }
+    text += "<tool_call>\n<function=misc.hello_world>\n</function>\n</tool_call>";
+
+    FakeBackend backend(octopus::llm::InferenceResult::success(
+        {text, octopus::llm::FinishReason::EndOfGeneration, 12}));
+    RecordingCompiler compiler;
+    qwen::Qwen35ResponseParser parser;
+    octopus::llm::ModelIntegration integration({true, false, false}, compiler, parser);
+    octopus::llm::Runtime runtime(integration, backend);
+    octopus::CliOptions options;
+    options.mode = octopus::CliMode::Ask;
+    options.prompt = "Say hello";
+
+    std::ostringstream out, err;
+    const auto result = octopus::runOneShotAsk(options, runtime, out, err);
+
+    CHECK(result.exit_code == 1);
+    CHECK(out.str().empty());
+    CHECK(err.str() == "Model returned an unexpected tool call in ask mode.\n");
+    CHECK(backend.calls == 1);
 }
 
 TEST_CASE("one-shot ask reports backend errors on stderr", "[ask]") {

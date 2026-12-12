@@ -16,10 +16,6 @@ namespace {
 constexpr int kAskRepeatLastN = 64;
 constexpr float kAskRepeatPenalty = 1.05F;
 
-/* Only transport/backend failures should make the CLI fail. Other finish */
-/* reasons, including loop detection, can still produce user-visible text. */
-bool completionFailed(const llm::CompletionResult &completion) { return !completion.hasValue(); }
-
 } /* namespace */
 
 llm::CompletionRequest makeConversationRequest(const CliOptions &options,
@@ -46,12 +42,18 @@ AskRunResult runOneShotAsk(const CliOptions &options, llm::Runtime &runtime, std
                            std::ostream &err) {
     auto completion = runtime.complete(makeAskRequest(options));
 
-    if (completionFailed(completion)) {
+    if (!completion.hasValue()) {
         err << (completion.error().empty() ? "LLM backend error" : completion.error()) << '\n';
         return {1, std::move(completion)};
     }
 
-    const std::string text = sanitizeTerminalText(completion.value().response.text);
+    const auto &response = completion.value().response;
+    if (!response.tool_calls.empty()) {
+        err << "Model returned an unexpected tool call in ask mode.\n";
+        return {1, std::move(completion)};
+    }
+
+    const std::string text = sanitizeTerminalText(response.text);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     out.put('\n');
     return {0, std::move(completion)};
