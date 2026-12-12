@@ -16,7 +16,7 @@ answer text. It runs offline with no model file.
 From the product root:
 
 ```sh
-cmake --preset ci-ninja-debug
+cmake --preset ci-ninja-debug -DBUILD_TESTING=ON
 cmake --build build --target octopus_chat_fixture_tests
 ctest --test-dir build --output-on-failure -R '^Deterministic chat fixtures v1$'
 ```
@@ -31,7 +31,7 @@ for example when the model finds Atlas on its first try and skips the retry.
 From the product root:
 
 ```sh
-cmake --preset ci-ninja-debug
+cmake --preset ci-ninja-debug -DBUILD_TESTING=ON
 cmake --build build --target octopus_gguf_baseline
 ./test/eval/run.sh models/Qwen3.5-4B-Q4_K_M.gguf
 ./test/eval/run.sh models/Qwen3.5-9B-Q8_0.gguf
@@ -96,4 +96,6 @@ streams raw JSONL otherwise. For raw JSONL on any system, call
 The events include raw generations and correlated call IDs. Stderr includes
 backend diagnostics and the summary path. Exit code 0 means every case
 matched, 1 means a completed run contained fixture mismatches, and 2 means
-invalid usage or a runner error. Both 0 and 1 publish a summary.
+invalid usage or a runner error, including model or template initialization
+failure. Exit codes 0 and 1 publish a summary. A runner error leaves the
+previous summary in place.

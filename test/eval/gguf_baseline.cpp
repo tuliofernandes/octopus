@@ -300,6 +300,8 @@ Json runCase(const Json &suite, const Json &fixture, const tool::Definition &def
                 }
                 emit(record);
             });
+        if (result.status == chat::TurnStatus::InfrastructureFailure)
+            throw std::runtime_error(result.error());
         auto end = event("turn_end");
         end["ms"] = milliseconds(Clock::now() - begin);
         end["status"] = name(result.status);
@@ -396,6 +398,13 @@ int main(int argc, char **argv) {
 
         const auto load_start = Clock::now();
         inference::LlamaCppBackend backend({argv[1], kGpuLayers, false});
+        llm::ChatTemplateRequest preflight;
+        preflight.messages.push_back({"user", "Reply with ready."});
+        preflight.add_generation_prompt = true;
+        preflight.reasoning = llm::TemplateReasoningPolicy::Disabled;
+        const auto rendered = backend.render(preflight);
+        if (!rendered)
+            throw std::runtime_error(rendered.error());
         emit({{"event", "backend_initialized"}, {"ms", milliseconds(Clock::now() - load_start)}});
         models::alibaba::qwen3_5::Qwen35Integration qwen(backend);
         const auto &integration = qwen.modelIntegration();

@@ -36,6 +36,18 @@ python3 -m venv .venv
 `build.sh` replaces `build/` and builds the `octo` executable and its tool
 modules. For an incremental build, use `cmake --build build --target octo`.
 
+To install the CLI, tool modules and bundled inference libraries into a prefix:
+
+```sh
+cmake --install build --prefix "$PWD/install"
+./install/bin/octo --help
+```
+
+The installation uses the host C++ and OpenMP runtimes. Vulkan builds also
+require the Vulkan loader and a compatible driver for GPU inference. Install
+the GGUF separately and run `octo` from a directory with the expected `models/`
+layout.
+
 ## Run
 
 From the repository root, run `./setup.sh` once to download and verify the
@@ -62,5 +74,20 @@ ctest --test-dir build --output-on-failure
 See the [evaluation guide](test/eval/README.md) for deterministic chat
 fixtures and optional runs with local GGUFs. If `clang-format` is available
 at configure time, run `cmake --build build --target format-check`.
+
+### Optional probes
+
+```sh
+cmake --build build --target check-optional-probes
+./build/test/octopus_model_template_probe models/Qwen3.5-4B-Q4_K_M.gguf tools
+./build/test/octopus_tool_call_probe models/Qwen3.5-4B-Q4_K_M.gguf build/share/octopus/tools
+```
+
+The tool call probe reads the selected manifest and uses an in-memory handler.
+Its default mode checks two greeting turns and a plain reply. Pass `os.exec`
+for a fixed stdout fixture, `uptime` for a fixed uptime fixture, or
+`permission-allow` / `permission-deny` to check the approval path with the
+same stdout fixture. Each tool turn authorizes a single call with exact
+arguments. The permission modes check execution counts in memory.
 
 [License](LICENSE)

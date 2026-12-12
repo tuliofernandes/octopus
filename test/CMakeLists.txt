@@ -164,3 +164,11 @@ target_compile_definitions(octopus_stateful_incomplete_tool PRIVATE OCTOPUS_STAT
 target_compile_definitions(octopus_tool_tests PRIVATE
         STATEFUL_FIXTURE_ROOT="${CMAKE_CURRENT_BINARY_DIR}/stateful-fixtures"
         STATEFUL_INCOMPLETE_FIXTURE_ROOT="${CMAKE_CURRENT_BINARY_DIR}/stateful_incomplete-fixtures")
+
+# Compile opt-in executables without requiring a model or making network requests.
+add_custom_target(check-optional-probes
+        COMMAND ${CMAKE_COMMAND} "-DRUNNER=$<TARGET_FILE:octopus_gguf_baseline>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/eval/gguf_unavailable_test.cmake"
+        DEPENDS octopus_model_template_probe octopus_model_completion_probe octopus_tool_call_probe
+                octopus_web_search_probe octopus_web_search_module_probe octopus_gguf_baseline
+        VERBATIM)

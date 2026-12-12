@@ -32,11 +32,12 @@ inline bool matchesPermissionResult(const llm::Conversation &history, const llm:
 }
 
 inline bool permissionProbePassed(bool allow, chat::TurnStatus status, bool correlated,
-                                  bool included, unsigned requests, bool marker,
+                                  bool included, unsigned requests, unsigned executions,
                                   std::size_t generations_at_request, std::size_t generations) {
     const bool observed = correlated && (!allow || included);
     return status == (allow ? chat::TurnStatus::Completed : chat::TurnStatus::Denied) && observed &&
-           requests == 1 && marker == allow && (allow || generations == generations_at_request);
+           requests == 1 && executions == (allow ? 1u : 0u) &&
+           (allow || generations == generations_at_request);
 }
 
 } /* namespace octopus::test */

@@ -31,6 +31,44 @@ std::string fixture(const std::vector<std::string> &args) {
     return command;
 }
 
+enum class ProcessState { Stopped, Running, Unavailable };
+
+ProcessState processState(pid_t pid, const std::filesystem::path &proc_root = "/proc") {
+    if (kill(pid, 0) == -1) {
+        if (errno == ESRCH)
+            return ProcessState::Stopped;
+        if (errno != EPERM)
+            return ProcessState::Unavailable;
+    }
+
+    std::ifstream stat(proc_root / std::to_string(pid) / "stat");
+    std::string text;
+    if (!std::getline(stat, text)) {
+        if (kill(pid, 0) == -1 && errno == ESRCH)
+            return ProcessState::Stopped;
+        return ProcessState::Unavailable;
+    }
+
+    const auto end = text.rfind(')');
+    if (end == std::string::npos || end + 2 >= text.size())
+        return ProcessState::Unavailable;
+    return text[end + 2] == 'Z' || text[end + 2] == 'X' ? ProcessState::Stopped
+                                                        : ProcessState::Running;
+}
+
+std::optional<std::size_t> countFds(const std::filesystem::path &proc_root = "/proc") {
+    std::error_code error;
+    std::filesystem::directory_iterator current(proc_root / "self/fd", error), end;
+    std::size_t count = 0;
+    while (!error && current != end) {
+        ++count;
+        current.increment(error);
+    }
+    if (error)
+        return std::nullopt;
+    return count;
+}
+
 } /* namespace */
 
 TEST_CASE("os.exec meets its tool contract", "[tool-conformance][os.exec]") {
@@ -261,14 +299,6 @@ TEST_CASE("os.exec inherits cwd environment and PATH without leaking descriptors
           127);
     CHECK(executor.execute({"permission", "os.exec", {{"command", "/dev/null"}}}).status ==
           Status::Failure);
-    auto countFds = [] {
-        std::size_t count = 0;
-        for (const auto &entry : std::filesystem::directory_iterator("/proc/self/fd")) {
-            (void)entry;
-            ++count;
-        }
-        return count;
-    };
     const auto before = countFds();
     for (int i = 0; i < 12; ++i) {
         auto result = executor.execute({"repeat", "os.exec", {{"command", fixture({"pid"})}}});
@@ -279,6 +309,8 @@ TEST_CASE("os.exec inherits cwd environment and PATH without leaking descriptors
         CHECK(waitpid(child, &status, WNOHANG) == -1);
         CHECK(errno == ECHILD);
     }
+    if (!before)
+        SKIP("Descriptor counting requires readable procfs descriptors");
     CHECK(countFds() == before);
 }
 
@@ -379,25 +411,36 @@ TEST_CASE("os.exec cancellation terminates descendants in its process group") {
         ~Cleanup() { kill(pid, SIGKILL); }
     } cleanup{descendant};
 
-    auto stopped = [](pid_t pid) {
-        std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
-        std::string text;
-        std::getline(stat, text);
-        if (text.empty())
-            return true;
-        const auto end = text.rfind(')');
-        return end != std::string::npos && end + 2 < text.size() &&
-               (text[end + 2] == 'Z' || text[end + 2] == 'X');
-    };
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
-    while ((!stopped(direct) || !stopped(descendant)) &&
-           std::chrono::steady_clock::now() < deadline)
-        std::this_thread::yield();
-    CHECK(stopped(direct));
-    CHECK(stopped(descendant));
     int status;
     CHECK(waitpid(direct, &status, WNOHANG) == -1);
     CHECK(errno == ECHILD);
+    CHECK(processState(direct) == ProcessState::Stopped);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+    auto state = processState(descendant);
+    while (state != ProcessState::Stopped && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        state = processState(descendant);
+    }
+    if (state == ProcessState::Unavailable)
+        SKIP("Cannot inspect a surviving descendant PID without readable procfs status");
+    CHECK(state == ProcessState::Stopped);
+}
+
+TEST_CASE("Process observations distinguish unavailable procfs from a reaped child") {
+    const std::filesystem::path unavailable = "/dev/null";
+    CHECK_FALSE(countFds(unavailable));
+    CHECK(processState(getpid(), unavailable) == ProcessState::Unavailable);
+    const auto child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+        _exit(0);
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    REQUIRE(waited == child);
+    CHECK(processState(child, unavailable) == ProcessState::Stopped);
 }
 
 TEST_CASE("os.exec emits live output before cancellation") {

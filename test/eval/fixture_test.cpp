@@ -1,3 +1,4 @@
+#include "../integration/probe_policy.hpp"
 #include "fixture_support.hpp"
 #include "octopus/chat/runtime.hpp"
 
@@ -194,4 +195,70 @@ TEST_CASE("Deterministic chat fixtures v1", "[chat][deterministic-fixtures]") {
     for (const auto &fixture : cases) {
         DYNAMIC_SECTION(fixture.at("id").get<std::string>()) { runCase(fixture, suite); }
     }
+}
+
+TEST_CASE("Tool call probe limits each scripted turn before handlers run") {
+    using octopus::test::ProbePolicy;
+    const Json expected{{"value", "expected"}};
+    const Json other{{"value", "other"}};
+    const auto step = [](const std::string &identity, const Json &arguments) {
+        return Json{{"call", {{"tool", identity}, {"arguments", arguments}}}};
+    };
+
+    struct Requester final : tool::ApprovalRequester {
+        bool allow = true;
+        mutable int requests = 0;
+
+        tool::ApprovalDecision request(const tool::ApprovalRequest &,
+                                       const core::CancellationToken *) const override {
+            ++requests;
+            return allow ? tool::ApprovalDecision::Allow : tool::ApprovalDecision::Deny;
+        }
+    } requester;
+
+    ProbePolicy policy(requester);
+    tool::Registry registry;
+    int intended = 0;
+    int unrelated = 0;
+    const Json schema{{"type", "object"}};
+    REQUIRE(registry.add({"test", "intended", "Intended", schema, {"process.exec"}, schema},
+                         [&](const auto &, const auto *) {
+                             ++intended;
+                             return tool::Outcome::success(Json::object());
+                         }));
+    REQUIRE(registry.add({"test", "unrelated", "Unrelated", schema, {"network.search"}, schema},
+                         [&](const auto &, const auto *) {
+                             ++unrelated;
+                             return tool::Outcome::success(Json::object());
+                         }));
+    tool::Executor executor(registry, policy);
+    Json script;
+    int expected_executions = 0;
+    SECTION("different identity") {
+        policy.expect("test.intended", expected);
+        script = Json::array({step("test.unrelated", expected)});
+    }
+    SECTION("different arguments") {
+        policy.expect("test.intended", expected);
+        script = Json::array({step("test.intended", other)});
+    }
+    SECTION("second exact call") {
+        policy.expect("test.intended", expected);
+        script = Json::array({step("test.intended", expected), step("test.intended", expected)});
+        expected_executions = 1;
+    }
+    SECTION("exact call denied by requester") {
+        requester.allow = false;
+        policy.expect("test.intended", expected);
+        script = Json::array({step("test.intended", expected)});
+    }
+    SECTION("plain reply turn") { script = Json::array({step("test.intended", expected)}); }
+    ScriptedModel model(script);
+    llm::ModelIntegration integration({true, false, false}, model, model);
+    llm::Runtime llm(integration, model);
+    chat::Runtime runtime(llm, registry, executor, {});
+    CHECK(runtime.turn("scripted scenario", nullptr).status == chat::TurnStatus::Denied);
+    CHECK(intended == expected_executions);
+    CHECK(unrelated == 0);
+    CHECK(requester.requests == (requester.allow ? expected_executions : 1));
 }

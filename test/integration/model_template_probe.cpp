@@ -20,7 +20,8 @@ int main(int argc, char **argv) {
                                  {{"type", "object"},
                                   {"properties", nlohmann::json::object()},
                                   {"additionalProperties", false}},
-                                 {}});
+                                 {},
+                                 {{"type", "string"}}});
         request.messages.push_back(
             {"assistant", "", {{"call-1", "misc.hello_world", nlohmann::json::object()}}, {}});
         request.messages.push_back({"tool", "Hello, world! Random number 1234", {}, "call-1"});

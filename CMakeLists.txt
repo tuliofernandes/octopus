@@ -137,6 +137,7 @@ set(OCTOPUS_FORMAT_SOURCES
         test/inference/completion_test.cpp
         test/integration/model_completion_probe.cpp
         test/integration/model_template_probe.cpp
+        test/integration/probe_policy.hpp
         test/integration/tool_call_probe.cpp
         test/integration/web_search_probe.cpp
         test/integration/web_search_module_probe.cpp
@@ -305,11 +306,36 @@ target_link_libraries(octo PRIVATE
 
 target_compile_options(octo PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
+include(GNUInstallDirs)
+install(TARGETS octo RUNTIME DESTINATION bin)
+
+# The bundled shared inference libraries are installed by llama.cpp.
+# Keep both direct and transitive lookups relative to the installed files.
+if(APPLE)
+        set(octopus_install_origin "@loader_path")
+else()
+        set(octopus_install_origin "$ORIGIN")
+endif()
+file(RELATIVE_PATH octopus_install_libdir "${CMAKE_INSTALL_PREFIX}/bin" "${CMAKE_INSTALL_FULL_LIBDIR}")
+set_property(TARGET octo APPEND PROPERTY INSTALL_RPATH
+        "${octopus_install_origin}/${octopus_install_libdir}")
+foreach(library llama-common llama ggml ggml-base ggml-cpu ggml-vulkan)
+        if(TARGET ${library})
+                set_property(TARGET ${library} APPEND PROPERTY INSTALL_RPATH
+                        "${octopus_install_origin}")
+        endif()
+endforeach()
+
 # Testing is configured before module declarations so conformance is mandatory when enabled.
 
 
 
 if(BUILD_TESTING)
+        add_test(NAME installed-octo-smoke
+                COMMAND ${CMAKE_COMMAND} "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+                        "-DCONFIG=$<CONFIG>"
+                        "-DMODULE_SUFFIX=${CMAKE_SHARED_MODULE_SUFFIX}"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/test/cmake/installed_octo_test.cmake")
         add_test(NAME tool-module-registration
                 COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake/tool_modules_test.cmake)
         add_test(NAME inference-backend-policy
