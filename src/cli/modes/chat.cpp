@@ -5,6 +5,7 @@
 #include "octopus/cli/terminal_renderer.hpp"
 #include "octopus/llm/context.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -73,26 +74,32 @@ constexpr const char *kUserPrompt = "❯ ";
 constexpr const char *kAsciiUserPrompt = "> ";
 constexpr const char *kContinuationPrompt = "... ";
 
-volatile std::sig_atomic_t g_generation_cancelled = 0;
+static_assert(std::atomic<bool>::is_always_lock_free);
+std::atomic<bool> g_generation_cancelled{false};
 
-void handleGenerationSigint(int) { g_generation_cancelled = 1; }
+void handleGenerationSigint(int) { g_generation_cancelled.store(true, std::memory_order_relaxed); }
 
 class SignalCancellationToken final : public llm::CancellationToken {
   public:
-    bool isCancellationRequested() const noexcept override { return g_generation_cancelled != 0; }
+    bool isCancellationRequested() const noexcept override {
+        return g_generation_cancelled.load(std::memory_order_relaxed);
+    }
 };
 
 class ScopedGenerationCancelHandler final {
   public:
-    ScopedGenerationCancelHandler()
-        : previous_handler_(std::signal(SIGINT, handleGenerationSigint)) {
-        g_generation_cancelled = 0;
+    ScopedGenerationCancelHandler() {
+        g_generation_cancelled.store(false, std::memory_order_relaxed);
+        previous_handler_ = std::signal(SIGINT, handleGenerationSigint);
     }
 
     ScopedGenerationCancelHandler(const ScopedGenerationCancelHandler &) = delete;
     ScopedGenerationCancelHandler &operator=(const ScopedGenerationCancelHandler &) = delete;
 
-    ~ScopedGenerationCancelHandler() { std::signal(SIGINT, previous_handler_); }
+    ~ScopedGenerationCancelHandler() {
+        if (previous_handler_ != SIG_ERR)
+            std::signal(SIGINT, previous_handler_);
+    }
 
     const llm::CancellationToken &token() const noexcept { return token_; }
 

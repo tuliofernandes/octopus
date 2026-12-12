@@ -4,6 +4,7 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <fcntl.h>
 #include <future>
@@ -16,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
@@ -866,6 +868,46 @@ TEST_CASE("terminal color query reads foreground and background with one deadlin
     CHECK(saw_both);
     CHECK(colors.foreground == octopus::TerminalRgb{220, 180, 140});
     CHECK(colors.background == octopus::TerminalRgb{20, 30, 40});
+}
+
+TEST_CASE("terminal colors restore terminal mode before propagating an interrupt",
+          "[terminal-renderer][pty]") {
+    ScopedFd master(posix_openpt(O_RDWR | O_NOCTTY));
+    REQUIRE(master.get() >= 0);
+    REQUIRE(grantpt(master.get()) == 0);
+    REQUIRE(unlockpt(master.get()) == 0);
+    const char *name = ptsname(master.get());
+    REQUIRE(name != nullptr);
+    ScopedFd slave(open(name, O_RDWR | O_NOCTTY));
+    REQUIRE(slave.get() >= 0);
+    termios original{};
+    REQUIRE(tcgetattr(slave.get(), &original) == 0);
+    original.c_lflag |= ICANON | ECHO;
+    REQUIRE(tcsetattr(slave.get(), TCSANOW, &original) == 0);
+
+    const pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        std::signal(SIGINT, SIG_DFL);
+        octopus::queryTerminalColors(slave.get(), slave.get());
+        _exit(0);
+    }
+
+    pollfd output{master.get(), POLLIN, 0};
+    const int ready = poll(&output, 1, 1000);
+    const int signal_sent = kill(child, SIGINT);
+    int status = 0;
+    const pid_t waited = waitpid(child, &status, 0);
+    REQUIRE(ready == 1);
+    REQUIRE(signal_sent == 0);
+    REQUIRE(waited == child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(WTERMSIG(status) == SIGINT);
+    termios restored{};
+    REQUIRE(tcgetattr(slave.get(), &restored) == 0);
+    CHECK(restored.c_lflag == original.c_lflag);
+    CHECK(restored.c_cc[VMIN] == original.c_cc[VMIN]);
+    CHECK(restored.c_cc[VTIME] == original.c_cc[VTIME]);
 }
 
 TEST_CASE("tool to assistant separator uses the response background") {

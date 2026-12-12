@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -27,6 +29,62 @@ namespace {
 
 constexpr std::string_view kReplacementCharacter = "\xEF\xBF\xBD";
 constexpr std::size_t kMaximumTerminalResponseBytes = 256;
+
+constexpr std::array kQuerySignals{SIGINT, SIGHUP, SIGTERM, SIGQUIT, SIGTSTP};
+static_assert(std::atomic<unsigned>::is_always_lock_free);
+std::atomic<unsigned> g_query_signals{0};
+std::atomic_flag g_query_active = ATOMIC_FLAG_INIT;
+
+void deferQuerySignal(int signum) noexcept {
+    for (std::size_t i = 0; i < kQuerySignals.size(); ++i) {
+        if (signum == kQuerySignals[i]) {
+            g_query_signals.fetch_or(1U << i, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+class ScopedQuerySignals final {
+  public:
+    ScopedQuerySignals() noexcept
+        : owns_handlers_(!g_query_active.test_and_set(std::memory_order_acquire)) {
+        if (!owns_handlers_)
+            return;
+
+        g_query_signals.store(0, std::memory_order_relaxed);
+        struct sigaction action{};
+        action.sa_handler = deferQuerySignal;
+        sigemptyset(&action.sa_mask);
+        while (installed_ < kQuerySignals.size() &&
+               sigaction(kQuerySignals[installed_], &action, &previous_[installed_]) == 0)
+            ++installed_;
+    }
+
+    ScopedQuerySignals(const ScopedQuerySignals &) = delete;
+    ScopedQuerySignals &operator=(const ScopedQuerySignals &) = delete;
+
+    ~ScopedQuerySignals() {
+        if (!owns_handlers_)
+            return;
+
+        for (std::size_t i = 0; i < installed_; ++i)
+            sigaction(kQuerySignals[i], &previous_[i], nullptr);
+        const auto deferred = g_query_signals.load(std::memory_order_relaxed);
+        for (std::size_t i = 0; i < installed_; ++i)
+            if (deferred & (1U << i))
+                std::raise(kQuerySignals[i]);
+        g_query_active.clear(std::memory_order_release);
+    }
+
+    bool active() const noexcept { return installed_ == kQuerySignals.size(); }
+
+    bool interrupted() const noexcept { return g_query_signals.load(std::memory_order_relaxed); }
+
+  private:
+    bool owns_handlers_;
+    std::array<struct sigaction, kQuerySignals.size()> previous_{};
+    std::size_t installed_ = 0;
+};
 
 std::optional<std::string> environmentValue(const char *name) {
     const char *value = std::getenv(name);
@@ -438,6 +496,14 @@ TerminalColors queryTerminalColors(int input_fd, int output_fd) noexcept {
     if (poll(&pending, 1, 0) != 0)
         return {};
 
+    /**
+     * A process-directed signal can reach another thread. Defer its normal
+     * disposition until the terminal mode has been restored.
+     */
+    const ScopedQuerySignals signals;
+    if (!signals.active() || signals.interrupted())
+        return {};
+
     termios original{};
     if (tcgetattr(input_fd, &original) != 0) {
         return {};
@@ -453,7 +519,7 @@ TerminalColors queryTerminalColors(int input_fd, int output_fd) noexcept {
     constexpr std::string_view query = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
     std::size_t written = 0;
     bool write_failed = false;
-    while (written < query.size()) {
+    while (written < query.size() && !signals.interrupted()) {
         const ssize_t result = write(output_fd, query.data() + written, query.size() - written);
         if (result > 0) {
             written += static_cast<std::size_t>(result);
@@ -473,7 +539,7 @@ TerminalColors queryTerminalColors(int input_fd, int output_fd) noexcept {
      * block chat startup. The original terminal mode is restored below.
      */
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{100};
-    while (!write_failed && response_size < response.size()) {
+    while (!write_failed && !signals.interrupted() && response_size < response.size()) {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
             deadline - std::chrono::steady_clock::now());
         if (remaining.count() <= 0) {
@@ -507,8 +573,11 @@ TerminalColors queryTerminalColors(int input_fd, int output_fd) noexcept {
         }
     }
 
-    tcsetattr(input_fd, TCSANOW, &original);
-    return colors;
+    int restored;
+    do {
+        restored = tcsetattr(input_fd, TCSANOW, &original);
+    } while (restored < 0 && errno == EINTR);
+    return restored == 0 && !signals.interrupted() ? colors : TerminalColors{};
 }
 
 std::optional<TerminalRgb> queryTerminalBackground(int input_fd, int output_fd) noexcept {
