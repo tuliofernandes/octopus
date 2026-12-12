@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <unistd.h>
@@ -238,18 +239,42 @@ TEST_CASE("registry refuses unsupported schemas and malformed identities") {
 
 TEST_CASE("tool resources resolve from build and installed executables") {
     namespace fs = std::filesystem;
-    const auto root = fs::temp_directory_path() / "octopus-resource-resolution-test";
-    fs::remove_all(root);
+    auto temporary = (fs::temp_directory_path() / "octopus-resource-resolution-XXXXXX").string();
+    const char *directory = mkdtemp(temporary.data());
+    REQUIRE(directory);
+    const fs::path root = fs::canonical(directory);
+
+    struct Cleanup {
+        fs::path path;
+
+        ~Cleanup() {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
+    } cleanup{root};
+
     fs::create_directories(root / "build/share/octopus/tools");
     fs::create_directories(root / "install/bin");
     fs::create_directories(root / "install/share/octopus/tools");
     std::ofstream(root / "build/octo").put('\n');
     std::ofstream(root / "install/bin/octo").put('\n');
+    fs::create_symlink(root / "install/bin/octo", root / "octo-link");
     REQUIRE(octopus::tool::resourceRoot((root / "build/octo").string()) ==
             root / "build/share/octopus/tools");
     REQUIRE(octopus::tool::resourceRoot((root / "install/bin/octo").string()) ==
             root / "install/share/octopus/tools");
-    fs::remove_all(root);
+    CHECK(octopus::tool::resourceRoot((root / "octo-link").string()) ==
+          root / "install/share/octopus/tools");
+
+    SECTION("missing directories fail closed") {
+        fs::remove_all(root / "build/share");
+        CHECK_THROWS(octopus::tool::resourceRoot((root / "build/octo").string()));
+    }
+
+    SECTION("two catalog candidates fail closed") {
+        fs::create_directories(root / "install/bin/share/octopus/tools");
+        CHECK_THROWS(octopus::tool::resourceRoot((root / "install/bin/octo").string()));
+    }
 }
 
 TEST_CASE("tool-specific validators accept or reject arguments before dispatch") {

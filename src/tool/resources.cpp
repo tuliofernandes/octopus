@@ -1,39 +1,54 @@
 #include "octopus/tool/resources.hpp"
 
-#include <cstdlib>
+#include <stdexcept>
 
 namespace octopus::tool {
-std::filesystem::path resourceRoot(const std::string &command) {
-    namespace fs = std::filesystem;
-    fs::path executable(command);
-    if (!executable.has_parent_path()) {
-        const char *path = std::getenv("PATH");
-        std::string paths = path ? path : "";
-        std::size_t start = 0;
-        while (start <= paths.size()) {
-            const auto end = paths.find(':', start);
-            const auto directory = paths.substr(start, end - start);
-            const auto candidate = fs::path(directory.empty() ? "." : directory) / executable;
-            if (fs::exists(candidate)) {
-                executable = candidate;
-                break;
-            }
-            if (end == std::string::npos)
-                break;
-            start = end + 1;
+
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path runningExecutable() {
+#if defined(__linux__)
+    const fs::path image("/proc/self/exe");
+    const auto path = fs::read_symlink(image);
+    if (!path.is_absolute())
+        throw std::runtime_error("cannot identify the running executable");
+    const auto canonical = fs::canonical(path);
+    if (!fs::equivalent(canonical, image))
+        throw std::runtime_error("cannot identify the running executable");
+    return canonical;
+#else
+    throw std::runtime_error("running executable resolution is unavailable on this platform");
+#endif
+}
+
+fs::path resourceRootAt(const fs::path &executable) {
+    const auto directory = executable.parent_path();
+    const auto adjacent = directory / "share/octopus/tools";
+    const bool has_adjacent = fs::is_directory(adjacent);
+    if (directory.filename() == "bin") {
+        const auto installed = directory.parent_path() / "share/octopus/tools";
+        if (fs::is_directory(installed)) {
+            if (has_adjacent)
+                throw std::runtime_error("ambiguous tool resource directories for " +
+                                         executable.string());
+            return installed;
         }
     }
-    /**
-     * Resolve symlinks before locating resources so invocation through
-     * PATH or a link does not make the current directory determine the
-     * tool catalog. Build trees place share/ beside the executable; an
-     * installed executable under bin/ uses its parent prefix instead.
-     */
-    const auto directory = fs::canonical(executable).parent_path();
-    const auto build = directory / "share/octopus/tools";
-    if (fs::exists(build))
-        return build;
-    return directory.parent_path() / "share/octopus/tools";
+    if (has_adjacent)
+        return adjacent;
+    throw std::runtime_error("tool resource directory not found for " + executable.string());
 }
+
+} /* namespace */
+
+fs::path resourceRoot(const fs::path &executable) {
+    if (!executable.is_absolute())
+        throw std::runtime_error("tool resource lookup requires an absolute executable path");
+    return resourceRootAt(fs::canonical(executable));
+}
+
+fs::path resourceRoot() { return resourceRootAt(runningExecutable()); }
 
 } /* namespace octopus::tool */

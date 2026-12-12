@@ -10,11 +10,10 @@
 #include <iostream>
 #include <utility>
 
-int runChatSession(const octopus::CliOptions &options, octopus::llm::Runtime &runtime,
-                   const std::string &command) {
+int runChatSession(const octopus::CliOptions &options, octopus::llm::Runtime &runtime) {
     try {
         octopus::tool::Registry registry;
-        octopus::tool::loadTools(registry, octopus::tool::resourceRoot(command));
+        octopus::tool::loadTools(registry, octopus::tool::resourceRoot());
         octopus::ApprovalBridge approval;
         octopus::tool::CapabilitySecurityPolicy policy(approval);
         octopus::tool::Executor executor(registry, policy);

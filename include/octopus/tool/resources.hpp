@@ -1,8 +1,13 @@
 #pragma once
 
 #include <filesystem>
-#include <string>
 
 namespace octopus::tool {
-std::filesystem::path resourceRoot(const std::string &command);
-}
+
+/* Resolve resources for the running executable independently of invocation. */
+std::filesystem::path resourceRoot();
+
+/* Inspect the resource layout for an explicit absolute executable path. */
+std::filesystem::path resourceRoot(const std::filesystem::path &executable);
+
+} /* namespace octopus::tool */
