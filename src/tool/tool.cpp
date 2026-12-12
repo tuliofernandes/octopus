@@ -163,6 +163,15 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
             } catch (...) {
             }
         }
+        auto finish = [&](Result result) {
+            if (observer) {
+                try {
+                    observer->finished(event, result);
+                } catch (...) {
+                }
+            }
+            return result;
+        };
 
         struct Sink final : ActivitySink {
             ActivityObserver *observer;
@@ -184,6 +193,8 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
         Result result = common(Status::Failure, CommonError::InternalError);
         const auto start = std::chrono::steady_clock::now();
         try {
+            if (cancellation && cancellation->isCancellationRequested())
+                return finish(common(Status::Cancelled, CommonError::Cancelled));
             auto outcome = entry->handler(call.arguments, cancellation, observer ? &sink : nullptr);
             result.duration = std::chrono::steady_clock::now() - start;
             const bool cancelled = outcome.status == HandlerStatus::Cancelled;
@@ -235,13 +246,7 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
             result.duration = std::chrono::steady_clock::now() - start;
             result.error = Error::common(CommonError::InternalError);
         }
-        if (observer) {
-            try {
-                observer->finished(event, result);
-            } catch (...) {
-            }
-        }
-        return result;
+        return finish(std::move(result));
     } catch (const std::exception &error) {
         return common(Status::Failure, CommonError::InternalError, error.what());
     } catch (...) {

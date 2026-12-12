@@ -27,6 +27,8 @@ octopus::tool::Outcome execute(const nlohmann::json &args,
         {"stdout_truncated", output.stdout_truncated},
         {"stderr_truncated", output.stderr_truncated},
         {"capture_incomplete", output.capture_incomplete}};
+    if (output.cancelled && !output.exit_code && !output.signal)
+        return tool::Outcome::cancelled(std::move(result), "Cancelled before launch");
     std::string summary = output.exit_code ? "Exit " + std::to_string(*output.exit_code)
                                            : "Signal " + std::to_string(output.signal.value_or(0));
     if (output.cancelled)

@@ -213,6 +213,14 @@ struct Capture {
 
 ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationToken *cancellation,
                       const OutputObserver &observer) {
+    auto cancelledBeforeLaunch = [] {
+        ProcessOutput result;
+        result.cancelled = true;
+        return result;
+    };
+    if (cancellation && cancellation->isCancellationRequested())
+        return cancelledBeforeLaunch();
+
     auto output = makePipe();
     auto error = makePipe();
     std::vector<std::string> environment;
@@ -250,6 +258,8 @@ ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationTok
                                                           POSIX_SPAWN_SETSIGDEF),
           "spawn flags");
     pid_t pid;
+    if (cancellation && cancellation->isCancellationRequested())
+        return cancelledBeforeLaunch();
     check(posix_spawnp(&pid, request.program.c_str(), &actions.value, &attributes.value,
                        argv.data(), envp.data()),
           "posix_spawnp");
