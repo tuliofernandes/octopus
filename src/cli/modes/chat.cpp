@@ -48,7 +48,7 @@ class ToolActivity final : public tool::ActivityObserver {
         renderer_.updateActivityDetail(detail.stream, detail.text);
     }
 
-    void finished(const tool::ActivityStart &, const tool::Result &result) override {
+    void finished(const tool::ActivityStart &event, const tool::Result &result) override {
         const bool failed =
             result.status != tool::Status::Success && result.status != tool::Status::Cancelled;
         std::string text;
@@ -57,11 +57,12 @@ class ToolActivity final : public tool::ActivityObserver {
         if (result.duration)
             text += formatToolDuration(*result.duration);
         text += failed ? (text.empty() ? "error" : ", error") : "";
-        if (result.error) {
+        if (result.error)
             text += " (" + result.error->message + ")";
-            if (result.summary && !result.summary->empty())
-                text += " " + *result.summary;
-        }
+        const bool web_search_succeeded =
+            result.status == tool::Status::Success && event.identity == "web.search";
+        if ((result.error || web_search_succeeded) && result.summary && !result.summary->empty())
+            text += (text.empty() ? "" : " ") + *result.summary;
         text += ".";
         renderer_.finishActivity(text, failed);
     }

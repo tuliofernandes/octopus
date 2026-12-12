@@ -410,6 +410,56 @@ TEST_CASE("CLI chat handles cancelled generation without assistant history", "[c
     CHECK(err.str().empty());
 }
 
+TEST_CASE("CLI chat presents the public summary of a successful web fallback", "[chat]") {
+    class Parser final : public octopus::llm::AssistantResponseParser {
+      public:
+        octopus::llm::ParseResult
+        parse(const octopus::llm::RawCompletion &completion) const override {
+            if (completion.text == "search")
+                return octopus::llm::ParseResult::success(
+                    {"", {{"", "web.search", {{"query", "reference"}}}}});
+            return octopus::llm::ParseResult::success({completion.text});
+        }
+    } parser;
+
+    bool fallback = false;
+    SECTION("primary provider succeeds") {}
+    SECTION("fallback provider succeeds") { fallback = true; }
+    const std::string summary = "fallback used; primary: provider_unavailable";
+    RecordingCompiler compiler;
+    RecordingBackend backend(
+        {successfulCompletion("search"), successfulCompletion("Here is a reference.")});
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime runtime(model, backend);
+    octopus::tool::Registry registry;
+    REQUIRE(registry.add(
+        {"web", "search", "Search", {{"type", "object"}}, {}, {{"type", "object"}}},
+        [&](const auto &, const auto *) {
+            return octopus::tool::Outcome::success({{"private_diagnostic", "internal details"}},
+                                                   fallback ? std::optional<std::string>{summary}
+                                                            : std::nullopt);
+        },
+        {},
+        [](const auto &) {
+            return octopus::tool::ActivityDescriptor{"Searching web", "reference"};
+        }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(runtime, registry, executor, {});
+    octopus::ChatPresentation presentation;
+    presentation.capabilities = {true, true, true, false, false, false, 160};
+    std::istringstream in("Find a reference\n");
+    std::ostringstream out, err;
+
+    const auto result = octopus::runCliChat({}, runtime, in, out, err, presentation, &chat);
+
+    CHECK(result.exit_code == 0);
+    CHECK(out.str().find("Searching web reference") != std::string::npos);
+    CHECK((out.str().find(summary) != std::string::npos) == fallback);
+    CHECK(out.str().find("internal details") == std::string::npos);
+    CHECK(err.str().empty());
+}
+
 TEST_CASE("redirected chat denies tool approval without consuming the next user line", "[chat]") {
     class Parser final : public octopus::llm::AssistantResponseParser {
       public:
