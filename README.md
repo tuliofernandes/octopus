@@ -33,35 +33,70 @@ python3 -m venv .venv
 ./build.sh
 ```
 
-`build.sh` replaces `build/` and builds the `octo` executable and its tool
-modules. For an incremental build, use `cmake --build build --target octo`.
-
-To install the CLI, tool modules and bundled inference libraries into a prefix:
+`build.sh` replaces `build/` and builds `octo`, `octopusd`, and the native
+tool modules. For an incremental build, use
+`cmake --build build --target octo octopusd`.
 
 ```sh
 cmake --install build --prefix "$PWD/install"
 ./install/bin/octo --help
 ```
 
-The installation uses the host C++ and OpenMP runtimes. Vulkan builds also
-require the Vulkan loader and a compatible driver for GPU inference. Install
-the GGUF separately and run `octo` from a directory with the expected `models/`
-layout.
+The prefix includes both executables, the tool modules, and the bundled
+inference libraries. The daemon uses the host C++ and OpenMP runtimes.
+Vulkan inference also needs the Vulkan loader and a compatible driver.
 
 ## Run
 
-From the repository root, run `./setup.sh` once to download and verify the
-default Qwen3.5 9B GGUF and the 4B GGUF used for evaluation. Together they
-take about 12.3 GB in `models/`.
+Run `./setup.sh` once from the checkout to download and verify the default
+Qwen3.5 9B GGUF and the 4B GGUF used for evaluation. They take about 12.3 GB.
 
 ```sh
-./build/octo
-./build/octo ask "Explain what a UNIX pipe does."
+./start.sh
+./start.sh ask "Explain what a UNIX pipe does."
+./build/octo --ping
+./build/octo --status
 ```
 
-Chat supports tools and terminal Markdown rendering. Use Ctrl+C to cancel a
-response and Ctrl+D to exit. The one-shot `ask` mode prints plain output for
-pipes and scripts.
+`start.sh` uses Python 3 to start or reuse the checkout daemon and capture
+its logs. The installed executables run independently of the launcher.
+The daemon owns the model and conversation sessions. Both executables use a private Unix socket in
+`$XDG_RUNTIME_DIR` or `$HOME/.octopus`. Use the same runtime directory in
+the environments of the daemon and its clients.
+
+The development launcher records the daemon's output in
+`${XDG_STATE_HOME:-$HOME/.local/state}/octopus/octopusd.log`, mode `0600`,
+in an owner-only directory with mode `0700`. Account-owned ancestors
+may allow group writes. Each start replaces the previous log and retains
+the first 1 MiB of output.
+To stop a launcher
+instance, verify its PID and executable in the process list and send that PID
+`SIGTERM`. Restart after changing the model or rebuilding the daemon.
+
+To run an installed daemon in the foreground, use an absolute path to the
+GGUF in the service configuration or on the command line.
+
+```sh
+./install/bin/octopusd --model-path /absolute/path/to/Qwen3.5-9B-Q8_0.gguf
+```
+
+For Linux with a systemd user manager, adapt the executable and model paths
+in `contrib/systemd/octopusd.service`, copy it into
+`~/.config/systemd/user/`. Reload the user manager and enable the service.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now octopusd.service
+journalctl --user -u octopusd.service
+```
+
+`octo --ping` checks the connection. `octo --status` returns JSON and
+exits with 0 when ready, 2 while loading, 3 when unavailable, 4 when absent,
+or 1 on connection or protocol errors.
+
+Chat renders Markdown and requires interactive approval before running shell
+commands. Use Ctrl+C to cancel a response and Ctrl+D to exit. `octo ask` prints
+plain output for pipes and scripts.
 
 ## Test
 

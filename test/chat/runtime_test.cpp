@@ -2221,3 +2221,35 @@ TEST_CASE("base instructions keep general style without tool-specific guidance")
         CHECK(message.content.find("os.exec") == std::string::npos);
     }
 }
+
+TEST_CASE("bounded history reserves space before dispatch and preserves accepted tool work") {
+    Compiler compiler;
+    Parser parser;
+    Backend backend;
+    octopus::llm::ModelIntegration model({true, false, false}, compiler, parser);
+    octopus::llm::Runtime llm(model, backend);
+    octopus::tool::Registry registry;
+    int executions = 0;
+    REQUIRE(registry.add({"misc", "hello", "hello", {{"type", "object"}}, {}, {{"type", "string"}}},
+                         [&](const auto &, const auto *) {
+                             ++executions;
+                             return octopus::tool::Outcome::success("performed");
+                         }));
+    octopus::tool::AllowAllSecurityPolicy policy;
+    octopus::tool::Executor executor(registry, policy);
+    octopus::chat::Runtime chat(llm, registry, executor, {});
+
+    auto rejected = chat.turn("first", nullptr, nullptr, nullptr, {}, {}, 32768);
+    CHECK(rejected.status == octopus::chat::TurnStatus::InterruptedBudget);
+    CHECK(chat.history().messages.empty());
+    CHECK(executions == 0);
+
+    backend.calls = 0;
+    REQUIRE(chat.turn("second", nullptr, nullptr, nullptr, {}, {}, 256 * 1024));
+    REQUIRE(chat.history().messages.size() == 4);
+    chat.withdrawLastAnswer();
+    REQUIRE(chat.history().messages.size() == 3);
+    CHECK(chat.history().messages.back().role == octopus::llm::Role::Tool);
+    CHECK(chat.history().messages.back().content.find("performed") != std::string::npos);
+    CHECK(executions == 1);
+}

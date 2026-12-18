@@ -110,6 +110,46 @@ add_test(NAME tool-conformance-missing-cases
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tool_conformance_gate_test.cmake)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME ipc-harness
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/ipc/harness_test.py)
+add_test(NAME installed-octo-smoke
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/ipc/install_test.py
+                ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR} "$<CONFIG>" ${CMAKE_SHARED_MODULE_SUFFIX}
+                $<TARGET_FILE:octopus_remote_fixture>)
+add_test(NAME ipc-endpoint
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/ipc/endpoint_test.py
+                $<TARGET_FILE:octopusd> $<TARGET_FILE:octo>)
+add_test(NAME ipc-exec-context COMMAND octopus_tool_tests "[exec-context]")
+add_executable(octopus_remote_fixture daemon/remote_fixture.cpp)
+target_link_libraries(octopus_remote_fixture PRIVATE octopus_daemon_service octopus_model_alibaba_qwen35)
+target_compile_options(octopus_remote_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_dependencies(octopus_remote_fixture ${OCTOPUS_TOOL_TARGETS})
+set_target_properties(octopus_remote_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_test(NAME ipc-remote
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/daemon/remote_test.py
+                $<TARGET_FILE:octopus_remote_fixture> $<TARGET_FILE:octo>
+                ${CMAKE_BINARY_DIR}/share/octopus/tools)
+add_test(NAME ipc-start
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/ipc/start_test.py)
+
+add_executable(octopus_ipc_tests ipc/protocol_test.cpp)
+target_link_libraries(octopus_ipc_tests PRIVATE octopus_ipc Catch2::Catch2WithMain)
+target_compile_options(octopus_ipc_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+catch_discover_tests(octopus_ipc_tests TEST_PREFIX ipc-codec-)
+
+add_executable(octopus_resume_monitor_tests daemon/resume_monitor_test.cpp)
+target_link_libraries(octopus_resume_monitor_tests PRIVATE octopus_daemon_service Catch2::Catch2WithMain)
+target_compile_options(octopus_resume_monitor_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+catch_discover_tests(octopus_resume_monitor_tests TEST_PREFIX ipc-resume-)
+
+add_executable(octopus_worker_tests daemon/inference_worker_test.cpp)
+target_include_directories(octopus_worker_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(octopus_worker_tests PRIVATE octopus_inference_worker Catch2::Catch2)
+target_compile_options(octopus_worker_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME ipc-worker COMMAND octopus_worker_tests)
+set_tests_properties(ipc-harness ipc-endpoint ipc-exec-context ipc-remote ipc-start
+        ipc-worker installed-octo-smoke PROPERTIES TIMEOUT 45)
+
 find_program(OPENSSL_EXECUTABLE NAMES openssl REQUIRED)
 add_test(NAME web-search-http-fixture
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/support/https_fixture.py

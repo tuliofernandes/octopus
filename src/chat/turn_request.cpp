@@ -7,8 +7,25 @@
 #include <ctime>
 #include <iomanip>
 #include <sstream>
+#include <sys/utsname.h>
 
 namespace octopus::chat {
+
+llm::GenerationOptions conversationGeneration(int max_tokens, bool quiet) {
+    llm::GenerationOptions generation;
+    generation.max_tokens = max_tokens;
+    generation.quiet = quiet;
+    generation.repeat_last_n = 64;
+    generation.repeat_penalty = 1.05F;
+    return generation;
+}
+
+std::optional<std::string> hostOperatingSystem() {
+    struct utsname host{};
+    if (uname(&host) != 0)
+        return std::nullopt;
+    return std::string(host.sysname);
+}
 
 llm::CompletionRequest makeConversationRequest(llm::GenerationOptions generation,
                                                const llm::Conversation &history,

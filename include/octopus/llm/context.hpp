@@ -11,7 +11,8 @@ namespace octopus::llm {
 void setAvailableTools(Conversation &, std::vector<tool::Definition> catalog);
 void appendUserInput(Conversation &, std::string text);
 void appendAssistantResponse(Conversation &, std::string text, std::vector<tool::Call> calls = {});
-std::string appendToolResult(Conversation &, const tool::Result &);
+std::string appendToolResult(Conversation &, const tool::Result &,
+                             std::size_t max_history_bytes = 0);
 void appendConversation(Conversation &destination, const Conversation &source);
 void insertDeveloperInstruction(Conversation &, std::string text);
 void discardLastMessage(Conversation &);

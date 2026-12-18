@@ -11,9 +11,32 @@
 
 namespace octopus::infra::os {
 
+class ExecutionContext {
+  public:
+    explicit ExecutionContext(const std::string &cwd);
+    ~ExecutionContext();
+    ExecutionContext(const ExecutionContext &) = delete;
+    ExecutionContext &operator=(const ExecutionContext &) = delete;
+
+    static bool supported() noexcept;
+    bool matches() const noexcept;
+
+    int descriptor() const noexcept { return descriptor_; }
+
+    const std::string &directory() const noexcept { return directory_; }
+
+    const std::vector<std::string> &environment() const noexcept { return environment_; }
+
+  private:
+    std::string directory_;
+    std::vector<std::string> environment_;
+    int descriptor_ = -1;
+};
+
 struct ProcessRequest {
     std::string program;
     std::vector<std::string> args;
+    const ExecutionContext *context = nullptr;
 };
 
 enum class ProcessStream { Stdout, Stderr };

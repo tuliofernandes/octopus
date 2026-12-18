@@ -36,6 +36,9 @@ class LlamaCppBackend final : public llm::InferenceBackend, public llm::ChatTemp
                                   llm::CompletionSink *sink) override;
     llm::TemplateRenderResult render(const llm::ChatTemplateRequest &request) const override;
 
+    bool modelLoaded() const noexcept;
+    bool usesGpu() const noexcept;
+
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

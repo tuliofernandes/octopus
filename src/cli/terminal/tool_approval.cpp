@@ -111,6 +111,12 @@ bool isCancelled(const core::CancellationToken *token) {
 
 std::string approvalAction(const tool::ApprovalRequest &request,
                            const TerminalCapabilities &capabilities) {
+    std::string context;
+    if (!request.working_directory.empty()) {
+        std::vector<TerminalRun> directory{
+            {"Directory " + escapedJson(std::string(request.working_directory)), {}}};
+        context = approvalLine(directory, capabilities) + "\n";
+    }
     if (request.identity == "os.exec" && request.arguments.is_object() &&
         request.arguments.contains("command") && request.arguments.at("command").is_string()) {
         TerminalTextStyle style;
@@ -121,13 +127,14 @@ std::string approvalAction(const tool::ApprovalRequest &request,
                                          capabilities);
         const auto command = approvalLine(
             {{"$ " + displayCommand(request.arguments.at("command")), {}}}, capabilities);
-        return header + "\n" + command + "\n";
+        return header + "\n" + context + command + "\n";
     }
     return approvalLine(
                {{"Allow tool " + escapedJson(request.identity) + " to run with these arguments?",
                  {}}},
                capabilities) +
-           "\n" + approvalLine({{escapedJson(request.arguments), {}}}, capabilities) + "\n";
+           "\n" + context + approvalLine({{escapedJson(request.arguments), {}}}, capabilities) +
+           "\n";
 }
 
 std::string approvalAnswerPrompt(const TerminalCapabilities &capabilities) {
@@ -233,6 +240,8 @@ TerminalApprovalRequester::request(const tool::ApprovalRequest &request,
         out_ << "\x1b[0m";
     if (decision != tool::ApprovalDecision::Allow)
         out_ << '\n' << std::flush;
+    if (!out_)
+        return tool::ApprovalDecision::Deny;
     if (show_spinner_ && decision != tool::ApprovalDecision::Cancel)
         renderer_.startSpinner();
     return decision;

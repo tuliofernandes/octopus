@@ -7,11 +7,16 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace octopus::infra::os {
+class ExecutionContext;
+}
 
 namespace octopus::tool {
 
@@ -156,7 +161,8 @@ class Registry {
 };
 
 /* Discover manifests and load their accompanying in-process libraries. */
-void loadTools(Registry &registry, const std::filesystem::path &root);
+void loadTools(Registry &registry, const std::filesystem::path &root,
+               std::shared_ptr<const infra::os::ExecutionContext> context = {});
 
 class Executor {
   public:

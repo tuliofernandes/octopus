@@ -32,8 +32,8 @@ CapabilitySecurityPolicy::authorize(const Definition &definition, const Call &ca
     if (std::find(definition.permissions.begin(), definition.permissions.end(), "process.exec") ==
         definition.permissions.end())
         return {ApprovalDecision::Allow, {}};
-    const auto decision =
-        requester_.request({call.identity, definition.permissions, call.arguments}, cancellation);
+    const auto decision = requester_.request(
+        {call.identity, definition.permissions, call.arguments, call.id}, cancellation);
     if (cancellation && cancellation->isCancellationRequested())
         return {ApprovalDecision::Cancel, {}};
     if (decision == ApprovalDecision::Allow)

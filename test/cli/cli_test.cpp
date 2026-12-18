@@ -102,3 +102,13 @@ TEST_CASE("CLI requires model selection to precede the mode", "[cli]") {
     CHECK_FALSE(result.ok);
     CHECK(result.error.find("--model must precede the mode") != std::string::npos);
 }
+
+TEST_CASE("CLI parses standalone daemon controls before connecting", "[cli]") {
+    const auto ping = octopus::parseCli({"octo", "--ping"});
+    const auto status = octopus::parseCli({"octo", "--status"});
+
+    CHECK(ping.ok);
+    CHECK(status.ok);
+    CHECK_FALSE(octopus::parseCli({"octo", "--ping", "ask", "hi"}).ok);
+    CHECK_FALSE(octopus::parseCli({"octo", "--model", "qwen35", "--status"}).ok);
+}

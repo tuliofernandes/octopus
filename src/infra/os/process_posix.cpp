@@ -4,11 +4,14 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <poll.h>
 #include <spawn.h>
 #include <stdexcept>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <system_error>
 #include <unistd.h>
@@ -60,12 +63,16 @@ class Fd {
 
 std::array<Fd, 2> makePipe() {
     int raw[2];
+#if defined(__linux__)
+    if (pipe2(raw, O_CLOEXEC) < 0)
+#else
     if (pipe(raw) < 0)
+#endif
         check(errno, "pipe");
     std::array<Fd, 2> result{Fd(raw[0]), Fd(raw[1])};
     for (auto &fd : result) {
         if (fd.get() <= 2) {
-            int normalized = fcntl(fd.get(), F_DUPFD, 3);
+            int normalized = fcntl(fd.get(), F_DUPFD_CLOEXEC, 3);
             if (normalized < 0)
                 check(errno, "fcntl duplicate");
             fd = Fd(normalized);
@@ -211,6 +218,44 @@ struct Capture {
 
 } /* namespace */
 
+ExecutionContext::ExecutionContext(const std::string &cwd) {
+    if (cwd.empty() || cwd.front() != '/' || cwd.find('\0') != std::string::npos)
+        throw std::invalid_argument("cwd must be an absolute directory");
+    directory_ = std::filesystem::canonical(cwd).string();
+    environment_ = {"PATH=/usr/bin:/bin", "LANG=C", "PWD=" + directory_};
+    if (const char *home = std::getenv("HOME"); home && *home == '/') {
+        struct stat status{};
+        if (stat(home, &status) == 0 && S_ISDIR(status.st_mode) && status.st_uid == geteuid())
+            environment_.emplace_back(std::string("HOME=") + home);
+    }
+    Fd directory(open(directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (directory.get() < 0)
+        check(errno, "open session cwd");
+    descriptor_ = fcntl(directory.get(), F_DUPFD_CLOEXEC, 3);
+    if (descriptor_ < 0)
+        check(errno, "pin session cwd");
+    if (!matches()) {
+        close(descriptor_);
+        check(ESTALE, "pin session cwd");
+    }
+}
+
+ExecutionContext::~ExecutionContext() { close(descriptor_); }
+
+bool ExecutionContext::supported() noexcept {
+#ifdef OCTOPUS_HAS_SPAWN_CONTEXT
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool ExecutionContext::matches() const noexcept {
+    struct stat pinned{}, named{};
+    return fstat(descriptor_, &pinned) == 0 && lstat(directory_.c_str(), &named) == 0 &&
+           S_ISDIR(named.st_mode) && pinned.st_dev == named.st_dev && pinned.st_ino == named.st_ino;
+}
+
 ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationToken *cancellation,
                       const OutputObserver &observer) {
     auto cancelledBeforeLaunch = [] {
@@ -224,8 +269,14 @@ ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationTok
     auto output = makePipe();
     auto error = makePipe();
     std::vector<std::string> environment;
-    for (char **entry = environ; *entry; ++entry)
-        environment.emplace_back(*entry);
+    if (request.context) {
+        if (!ExecutionContext::supported())
+            check(ENOTSUP, "secure process context");
+        environment = request.context->environment();
+    } else {
+        for (char **entry = environ; *entry; ++entry)
+            environment.emplace_back(*entry);
+    }
     std::vector<char *> envp;
     for (auto &entry : environment)
         envp.push_back(entry.data());
@@ -242,9 +293,16 @@ ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationTok
           "spawn stdin");
     check(posix_spawn_file_actions_adddup2(&actions.value, output[1].get(), 1), "spawn stdout");
     check(posix_spawn_file_actions_adddup2(&actions.value, error[1].get(), 2), "spawn stderr");
-    for (const auto *pipe : {&output, &error})
-        for (const auto &fd : *pipe)
-            check(posix_spawn_file_actions_addclose(&actions.value, fd.get()), "spawn close");
+#ifdef OCTOPUS_HAS_SPAWN_CONTEXT
+    if (request.context) {
+        check(posix_spawn_file_actions_addfchdir_np(&actions.value, request.context->descriptor()),
+              "spawn cwd");
+        check(posix_spawn_file_actions_addclosefrom_np(&actions.value, 3), "spawn closefrom");
+    } else
+#endif
+        for (const auto *pipe : {&output, &error})
+            for (const auto &fd : *pipe)
+                check(posix_spawn_file_actions_addclose(&actions.value, fd.get()), "spawn close");
     sigset_t mask, defaults;
     sigemptyset(&mask);
     sigemptyset(&defaults);
@@ -258,6 +316,8 @@ ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationTok
                                                           POSIX_SPAWN_SETSIGDEF),
           "spawn flags");
     pid_t pid;
+    if (request.context && !request.context->matches())
+        check(ESTALE, "session cwd changed");
     if (cancellation && cancellation->isCancellationRequested())
         return cancelledBeforeLaunch();
     check(posix_spawnp(&pid, request.program.c_str(), &actions.value, &attributes.value,

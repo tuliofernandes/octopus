@@ -1,0 +1,15 @@
+[Unit]
+Description=Octopus local inference daemon
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/octopusd --model-path %h/.local/share/octopus/models/Qwen3.5-9B-Q8_0.gguf
+StandardOutput=journal
+StandardError=journal
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=default.target

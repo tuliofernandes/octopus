@@ -3,7 +3,11 @@
 #include "octopus/tool/tool.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <cstdlib>
+#include <fcntl.h>
+#include <filesystem>
 #include <stdexcept>
+#include <unistd.h>
 
 using namespace octopus::tool;
 
@@ -225,4 +229,69 @@ TEST_CASE("nonstandard handler exceptions retain duration and finished activity"
     CHECK(result.error->code == "internal_error");
     CHECK(observer.starts == 1);
     CHECK(observer.finishes == 1);
+}
+
+TEST_CASE("remote process context uses the pinned session directory and a clean environment",
+          "[exec-context]") {
+    namespace fs = std::filesystem;
+    namespace os = octopus::infra::os;
+    std::string temporary = (fs::temp_directory_path() / "octopus-exec-XXXXXX").string();
+    REQUIRE(mkdtemp(temporary.data()) != nullptr);
+
+    struct Cleanup {
+        fs::path path;
+
+        ~Cleanup() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } cleanup{temporary};
+
+    const auto cwd = cleanup.path / "session with spaces";
+    fs::create_directory(cwd);
+
+    const os::ExecutionContext context(cwd.string());
+    REQUIRE(context.matches());
+    if (!os::ExecutionContext::supported()) {
+        CHECK(std::holds_alternative<os::ProcessError>(
+            os::runProcess({"/bin/true", {}, &context}, nullptr)));
+        return;
+    }
+
+    const char *previous = std::getenv("OCTOPUS_EXEC_TEST");
+
+    struct RestoreEnv {
+        std::optional<std::string> previous;
+
+        ~RestoreEnv() {
+            if (previous)
+                setenv("OCTOPUS_EXEC_TEST", previous->c_str(), 1);
+            else
+                unsetenv("OCTOPUS_EXEC_TEST");
+        }
+    } restore{previous ? std::optional<std::string>(previous) : std::nullopt};
+
+    REQUIRE(setenv("OCTOPUS_EXEC_TEST", "private marker", 1) == 0);
+
+    struct Descriptor {
+        int fd;
+
+        ~Descriptor() { close(fd); }
+    } inherited{fcntl(STDOUT_FILENO, F_DUPFD, 64)};
+
+    REQUIRE(inherited.fd >= 64);
+    REQUIRE(fcntl(inherited.fd, F_GETFD) == 0);
+
+    const auto result = os::runProcess(
+        {PROCESS_FIXTURE, {"context", std::to_string(inherited.fd)}, &context}, nullptr);
+    REQUIRE(std::holds_alternative<os::ProcessOutput>(result));
+    const auto &output = std::get<os::ProcessOutput>(result);
+    CHECK(output.exit_code == 0);
+    CHECK(output.stdout_text == cwd.string());
+    CHECK(output.stderr_text.empty());
+    fs::rename(cwd, cleanup.path / "moved");
+    fs::create_directory(cwd);
+    CHECK_FALSE(context.matches());
+    CHECK(std::holds_alternative<os::ProcessError>(
+        os::runProcess({"/bin/true", {}, &context}, nullptr)));
 }

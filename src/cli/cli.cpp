@@ -15,6 +15,7 @@ constexpr const char *kProgramName = "octo";
 std::string helpText() {
     std::ostringstream output;
     output << "Usage: " << kProgramName << " [--help]\n"
+           << "       " << kProgramName << " --ping | --status\n"
            << "       " << kProgramName << " [--model <qwen35>]\n"
            << "       " << kProgramName << " [--model <qwen35>] ask <prompt...>\n\n"
            << "Modes:\n"
@@ -22,6 +23,8 @@ std::string helpText() {
            << "  " << kProgramName << " ask <prompt...>  Ask one question and print one answer\n\n"
            << "Options:\n"
            << "  --model <qwen35>  Select the model (default: qwen35)\n"
+           << "  --ping             Check whether octopusd responds\n"
+           << "  --status           Print daemon readiness as JSON\n"
            << "  -h, --help              Show this help message and exit\n\n"
            << "Examples:\n"
            << "  " << kProgramName << " --model qwen35 ask \"Say hello\"\n";
@@ -85,6 +88,12 @@ CliParseResult parseCli(const std::vector<std::string> &arguments) {
     }
 
     CliParseResult result;
+    if (arguments.size() == 2 && (arguments[1] == "--ping" || arguments[1] == "--status")) {
+        result.ok = true;
+        result.exit_code = 0;
+        result.options.mode = arguments[1] == "--ping" ? CliMode::Ping : CliMode::Status;
+        return result;
+    }
     std::size_t cursor = 1;
     bool model_seen = false;
     while (cursor < arguments.size() && arguments[cursor] == "--model") {

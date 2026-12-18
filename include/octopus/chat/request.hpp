@@ -7,6 +7,9 @@
 
 namespace octopus::chat {
 
+llm::GenerationOptions conversationGeneration(int max_tokens = 4096, bool quiet = true);
+std::optional<std::string> hostOperatingSystem();
+
 /**
  * Build a request with built-in instructions followed by the conversation's
  * messages. The advertised tool catalog is assigned by the turn policy.

@@ -94,8 +94,6 @@ set(OCTOPUS_FORMAT_SOURCES
         tests/tools/misc/hello_world/hello_world_test.cpp
         include/octopus/tool/resources.hpp
         src/tool/resources.cpp
-        apps/octo/chat_session.hpp
-        apps/octo/chat_session.cpp
         test/tool/tool_test.cpp
         include/octopus/cli/ask.hpp
         include/octopus/cli/chat.hpp
@@ -128,6 +126,30 @@ set(OCTOPUS_FORMAT_SOURCES
         src/models/alibaba/qwen3_5/integration.cpp
         src/models/alibaba/qwen3_5/integration.hpp
         apps/octo/main.cpp
+        apps/octopusd/main.cpp
+        include/octopus/cli/remote.hpp
+        include/octopus/daemon/inference_worker.hpp
+        include/octopus/daemon/service.hpp
+        include/octopus/daemon/resume_monitor.hpp
+        include/octopus/ipc/client.hpp
+        include/octopus/ipc/protocol.hpp
+        include/octopus/ipc/server.hpp
+        src/cli/modes/remote.cpp
+        src/daemon/inference_child.cpp
+        src/daemon/inference_protocol.cpp
+        src/daemon/inference_protocol.hpp
+        src/daemon/inference_worker.cpp
+        src/daemon/service.cpp
+        src/daemon/resume_monitor.cpp
+        src/ipc/client.cpp
+        src/ipc/endpoint.cpp
+        src/ipc/endpoint.hpp
+        src/ipc/protocol.cpp
+        src/ipc/server.cpp
+        test/daemon/remote_fixture.cpp
+        test/daemon/resume_monitor_test.cpp
+        test/daemon/inference_worker_test.cpp
+        test/ipc/protocol_test.cpp
         test/cli/ask_test.cpp
         test/cli/chat_test.cpp
         test/cli/cli_test.cpp
@@ -203,6 +225,12 @@ target_include_directories(octopus_infra_os PUBLIC include)
 target_compile_features(octopus_infra_os PUBLIC cxx_std_17)
 target_compile_options(octopus_infra_os PRIVATE -Wall -Wextra -Wpedantic -Werror)
 set_target_properties(octopus_infra_os PROPERTIES POSITION_INDEPENDENT_CODE ON)
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(posix_spawn_file_actions_addfchdir_np "spawn.h" OCTOPUS_HAS_SPAWN_FCHDIR)
+check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" OCTOPUS_HAS_SPAWN_CLOSEFROM)
+if(OCTOPUS_HAS_SPAWN_FCHDIR AND OCTOPUS_HAS_SPAWN_CLOSEFROM)
+        target_compile_definitions(octopus_infra_os PRIVATE OCTOPUS_HAS_SPAWN_CONTEXT=1)
+endif()
 
 octopus_add_tool(octopus_tool_os_exec CATEGORY os NAME exec
         SOURCES src/tool/os/exec/main.cpp
@@ -264,9 +292,17 @@ target_compile_features(octopus_chat PUBLIC cxx_std_17)
 target_link_libraries(octopus_chat PUBLIC octopus_llm octopus_tool)
 target_compile_options(octopus_chat PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
-add_library(octopus_cli_modes STATIC
-        src/cli/modes/ask.cpp
-        src/cli/modes/chat.cpp
+add_library(octopus_ipc STATIC
+        src/ipc/protocol.cpp
+        src/ipc/endpoint.cpp
+        src/ipc/client.cpp
+        src/ipc/server.cpp)
+target_include_directories(octopus_ipc PUBLIC include)
+target_compile_features(octopus_ipc PUBLIC cxx_std_17)
+target_link_libraries(octopus_ipc PUBLIC nlohmann_json::nlohmann_json PRIVATE Threads::Threads)
+target_compile_options(octopus_ipc PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_library(octopus_cli_terminal STATIC
         src/cli/input/input_editor.cpp
         src/cli/input/terminal_input.cpp
         src/cli/terminal/markdown.cpp
@@ -274,12 +310,11 @@ add_library(octopus_cli_modes STATIC
         src/cli/terminal/tool_approval.cpp
         src/cli/terminal/transcript.cpp
         src/cli/terminal/text.cpp)
-target_include_directories(octopus_cli_modes PUBLIC include PRIVATE src)
-target_compile_features(octopus_cli_modes PUBLIC cxx_std_17)
-target_link_libraries(octopus_cli_modes PUBLIC octopus_cli octopus_llm octopus_chat
+target_include_directories(octopus_cli_terminal PUBLIC include PRIVATE src)
+target_compile_features(octopus_cli_terminal PUBLIC cxx_std_17)
+target_link_libraries(octopus_cli_terminal PUBLIC octopus_cli nlohmann_json::nlohmann_json
         PRIVATE md4c::md4c Threads::Threads)
-target_compile_options(octopus_cli_modes PRIVATE -Wall -Wextra -Wpedantic -Werror)
-
+target_compile_options(octopus_cli_terminal PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 add_library(octopus_model_alibaba_qwen35 STATIC
         src/models/alibaba/qwen3_5/integration.cpp)
@@ -295,19 +330,41 @@ target_compile_features(octopus_inference_llama_cpp PUBLIC cxx_std_17)
 target_link_libraries(octopus_inference_llama_cpp PUBLIC octopus_llm PRIVATE llama-common)
 target_compile_options(octopus_inference_llama_cpp PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
-add_executable(octo apps/octo/main.cpp apps/octo/chat_session.cpp)
-add_dependencies(octo ${OCTOPUS_TOOL_TARGETS})
-target_include_directories(octo PRIVATE include src)
-target_compile_features(octo PUBLIC cxx_std_17)
-target_link_libraries(octo PRIVATE
-        octopus_cli_modes
-        octopus_model_alibaba_qwen35
-        octopus_inference_llama_cpp)
+add_library(octopus_inference_worker STATIC
+        src/daemon/inference_worker.cpp
+        src/daemon/inference_protocol.cpp)
+target_include_directories(octopus_inference_worker PUBLIC include PRIVATE src)
+target_compile_features(octopus_inference_worker PUBLIC cxx_std_17)
+target_link_libraries(octopus_inference_worker PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
+target_compile_options(octopus_inference_worker PRIVATE -Wall -Wextra -Wpedantic -Werror)
+if(OCTOPUS_HAS_SPAWN_CLOSEFROM)
+        target_compile_definitions(octopus_inference_worker PRIVATE OCTOPUS_HAS_SPAWN_CLOSEFROM=1)
+endif()
 
+add_executable(octo apps/octo/main.cpp src/cli/modes/remote.cpp)
+target_include_directories(octo PRIVATE src)
+target_link_libraries(octo PRIVATE octopus_cli_terminal octopus_ipc)
 target_compile_options(octo PRIVATE -Wall -Wextra -Wpedantic -Werror)
+set_target_properties(octo PROPERTIES SKIP_BUILD_RPATH ON)
+
+add_library(octopus_daemon_service STATIC src/daemon/service.cpp src/daemon/resume_monitor.cpp)
+target_include_directories(octopus_daemon_service PUBLIC include PRIVATE src)
+target_link_libraries(octopus_daemon_service PUBLIC octopus_ipc octopus_chat
+        PRIVATE octopus_infra_os Threads::Threads)
+target_compile_options(octopus_daemon_service PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(octopusd apps/octopusd/main.cpp src/daemon/inference_child.cpp)
+add_dependencies(octopusd ${OCTOPUS_TOOL_TARGETS})
+target_include_directories(octopusd PRIVATE src)
+target_link_libraries(octopusd PRIVATE
+        octopus_daemon_service
+        octopus_model_alibaba_qwen35
+        octopus_inference_llama_cpp
+        octopus_inference_worker)
+target_compile_options(octopusd PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 include(GNUInstallDirs)
-install(TARGETS octo RUNTIME DESTINATION bin)
+install(TARGETS octo octopusd RUNTIME DESTINATION bin)
 
 # The bundled shared inference libraries are installed by llama.cpp.
 # Keep both direct and transitive lookups relative to the installed files.
@@ -317,7 +374,7 @@ else()
         set(octopus_install_origin "$ORIGIN")
 endif()
 file(RELATIVE_PATH octopus_install_libdir "${CMAKE_INSTALL_PREFIX}/bin" "${CMAKE_INSTALL_FULL_LIBDIR}")
-set_property(TARGET octo APPEND PROPERTY INSTALL_RPATH
+set_property(TARGET octopusd APPEND PROPERTY INSTALL_RPATH
         "${octopus_install_origin}/${octopus_install_libdir}")
 foreach(library llama-common llama ggml ggml-base ggml-cpu ggml-vulkan)
         if(TARGET ${library})
@@ -326,16 +383,12 @@ foreach(library llama-common llama ggml ggml-base ggml-cpu ggml-vulkan)
         endif()
 endforeach()
 
-# Testing is configured before module declarations so conformance is mandatory when enabled.
-
-
-
 if(BUILD_TESTING)
-        add_test(NAME installed-octo-smoke
-                COMMAND ${CMAKE_COMMAND} "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
-                        "-DCONFIG=$<CONFIG>"
-                        "-DMODULE_SUFFIX=${CMAKE_SHARED_MODULE_SUFFIX}"
-                        -P "${CMAKE_CURRENT_SOURCE_DIR}/test/cmake/installed_octo_test.cmake")
+        add_library(octopus_cli_modes STATIC src/cli/modes/ask.cpp src/cli/modes/chat.cpp)
+        target_include_directories(octopus_cli_modes PRIVATE src)
+        target_link_libraries(octopus_cli_modes PUBLIC octopus_cli_terminal octopus_chat)
+        target_compile_options(octopus_cli_modes PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
         add_test(NAME tool-module-registration
                 COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/test/cmake/tool_modules_test.cmake)
         add_test(NAME inference-backend-policy

@@ -34,7 +34,8 @@ void destroy(void *context) {
 
 octopus::tool::Outcome execute(void *context, const nlohmann::json &,
                                const octopus::core::CancellationToken *,
-                               octopus::tool::ActivitySink *) {
+                               octopus::tool::ActivitySink *,
+                               const octopus::infra::os::ExecutionContext *) {
     return octopus::tool::Outcome::success(++static_cast<State *>(context)->calls);
 }
 

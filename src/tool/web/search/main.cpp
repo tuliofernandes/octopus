@@ -17,7 +17,8 @@ void destroy(void *state) {
 
 octopus::tool::Outcome execute(void *state, const nlohmann::json &args,
                                const octopus::core::CancellationToken *cancel,
-                               octopus::tool::ActivitySink *) {
+                               octopus::tool::ActivitySink *,
+                               const octopus::infra::os::ExecutionContext *) {
     auto &dependencies = *static_cast<octopus::tool::web_search::SearchDependencies *>(state);
     return octopus::tool::web_search::run(args, *dependencies.engine, cancel);
 }

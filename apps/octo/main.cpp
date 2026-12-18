@@ -1,9 +1,5 @@
-#include "chat_session.hpp"
-#include "models/alibaba/qwen3_5/integration.hpp"
-#include "octopus/cli/ask.hpp"
 #include "octopus/cli/cli.hpp"
-#include "octopus/inference/backend/llama_cpp_backend.hpp"
-#include "octopus/llm/runtime.hpp"
+#include "octopus/cli/remote.hpp"
 
 #include <iostream>
 #include <string>
@@ -20,22 +16,14 @@ std::vector<std::string> argvToStrings(int argc, char **argv) {
     return arguments;
 }
 
-template <typename Integration> int runWithModel(const octopus::CliOptions &options) {
-    const auto &profile = Integration::profile();
-    octopus::inference::LlamaCppBackend backend(
-        {std::string(profile.default_model_path), options.n_gpu_layers, options.quiet});
-    Integration integration(backend);
-    octopus::llm::Runtime runtime(integration.modelIntegration(), backend);
-    if (options.mode != octopus::CliMode::Interactive) {
-        return octopus::runOneShotAsk(options, runtime, std::cout, std::cerr).exit_code;
-    }
-    return runChatSession(options, runtime);
-}
-
 } /* namespace */
 
 int main(int argc, char **argv) {
-    const auto cli = octopus::parseCli(argvToStrings(argc, argv));
+    auto arguments = argvToStrings(argc, argv);
+    const bool check_only = arguments.size() > 1 && arguments[1] == "--check-arguments";
+    if (check_only)
+        arguments.erase(arguments.begin() + 1);
+    const auto cli = octopus::parseCli(arguments);
     if (cli.ok && !cli.help.empty()) {
         std::cout << cli.help;
     }
@@ -46,11 +34,8 @@ int main(int argc, char **argv) {
         return cli.exit_code;
     }
 
-    const auto &options = cli.options;
-    switch (options.model) {
-    case octopus::CliModel::Qwen35:
-        return runWithModel<octopus::models::alibaba::qwen3_5::Qwen35Integration>(options);
-    }
-
-    return 1;
+    if (check_only && (cli.options.mode == octopus::CliMode::Interactive ||
+                       cli.options.mode == octopus::CliMode::Ask))
+        return 10;
+    return octopus::runRemote(cli.options);
 }

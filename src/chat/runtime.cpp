@@ -6,14 +6,75 @@
 #include "turn_request.hpp"
 
 #include <exception>
+#include <numeric>
 
 namespace octopus::chat {
 
+namespace {
+
+constexpr std::size_t result_reservation = 128 * 1024;
+constexpr std::size_t message_metadata = 128;
+
+std::size_t encodedSize(std::string_view text) {
+    return nlohmann::json(text)
+        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)
+        .size();
+}
+
+std::size_t messageSize(std::string_view text, const std::vector<tool::Call> &calls = {}) {
+    std::size_t size = message_metadata + encodedSize(text);
+    for (const auto &call : calls) {
+        size +=
+            message_metadata + encodedSize(call.identity) +
+            call.arguments.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size();
+    }
+    return size;
+}
+
+} /* namespace */
+
+std::size_t Runtime::historyBytes() const {
+    return std::accumulate(history_.messages.begin(), history_.messages.end(), std::size_t{0},
+                           [](auto bytes, const auto &message) {
+                               return bytes + messageSize(message.content, message.tool_calls);
+                           });
+}
+
+void Runtime::withdrawLastAnswer() {
+    auto &messages = history_.messages;
+    if (messages.empty() || messages.back().role != llm::Role::Assistant ||
+        !messages.back().tool_calls.empty())
+        return;
+    llm::discardLastMessage(history_);
+    if (!messages.empty() && messages.back().role == llm::Role::User)
+        llm::discardLastMessage(history_);
+}
+
 TurnResult Runtime::turn(const std::string &text, const core::CancellationToken *cancellation,
                          llm::CompletionSink *sink, tool::ActivityObserver *observer,
-                         const ToolTrace &trace, const GenerationTrace &generation_trace) {
-    llm::appendUserInput(history_, text);
+                         const ToolTrace &trace, const GenerationTrace &generation_trace,
+                         std::size_t history_limit) {
     bool accepted = false;
+    const auto available = [&] {
+        const auto used = historyBytes();
+        return history_limit > used ? history_limit - used : 0;
+    };
+    const auto exceeded = [] {
+        return TurnResult{TurnStatus::InterruptedBudget,
+                          llm::CompletionResult::failure("conversation history limit reached")};
+    };
+    if (history_limit && messageSize(text) > available())
+        return exceeded();
+    llm::appendUserInput(history_, text);
+    const auto appendAnswer = [&](const std::string &answer) {
+        if (history_limit && messageSize(answer) > available()) {
+            if (!accepted)
+                llm::discardLastMessage(history_);
+            return false;
+        }
+        llm::appendAssistantResponse(history_, answer);
+        return true;
+    };
     ToolDispatch dispatcher(registry_, executor_, round_limit_, next_id_);
     const auto &search_policy = dispatcher.searchPolicy();
     TurnFinalization finalization;
@@ -54,7 +115,8 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                 return {TurnStatus::Cancelled,
                         llm::CompletionResult::success({{}, llm::FinishReason::Cancelled, 0})};
             auto text = finalization.fallback(search_limit);
-            llm::appendAssistantResponse(history_, text);
+            if (!appendAnswer(text))
+                return exceeded();
             return {TurnStatus::Completed, llm::CompletionResult::success(
                                                {{std::move(text)}, llm::FinishReason::Stop, 0})};
         }
@@ -91,15 +153,27 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                            completion.value().finish_reason == llm::FinishReason::MaxTokens ||
                            completion.value().finish_reason == llm::FinishReason::LoopDetected)) {
             auto text = finalization.fallback(search_limit);
-            llm::appendAssistantResponse(history_, text);
+            if (!appendAnswer(text))
+                return exceeded();
             return {TurnStatus::Completed, llm::CompletionResult::success(
                                                {{std::move(text)}, llm::FinishReason::Stop, 0})};
         }
         if (response.tool_calls.empty()) {
-            llm::appendAssistantResponse(history_, response.text);
+            if (!appendAnswer(response.text))
+                return exceeded();
             return {TurnStatus::Completed, std::move(completion)};
         }
 
+        if (history_limit) {
+            const auto bytes = available();
+            const auto proposal = messageSize(response.text, response.tool_calls);
+            if (proposal > bytes ||
+                response.tool_calls.size() > (bytes - proposal) / result_reservation) {
+                if (!accepted)
+                    llm::discardLastMessage(history_);
+                return exceeded();
+            }
+        }
         const auto batch = dispatcher.dispatch(
             response.tool_calls, cancellation, observer,
             [&](const auto &calls) {
@@ -108,7 +182,8 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
             },
             [&](const auto &call, const auto &result) {
                 finalization.remember(result);
-                const auto encoded = llm::appendToolResult(history_, result);
+                const auto encoded = llm::appendToolResult(
+                    history_, result, history_limit ? result_reservation - message_metadata : 0);
                 if (trace) {
                     try {
                         trace(call, nlohmann::json::parse(encoded), result.duration);
@@ -132,7 +207,8 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
             return {TurnStatus::Denied, std::move(completion)};
         if (search_policy.terminalMessage()) {
             const auto &terminal_message = *search_policy.terminalMessage();
-            llm::appendAssistantResponse(history_, terminal_message);
+            if (!appendAnswer(terminal_message))
+                return exceeded();
             return {TurnStatus::Completed, llm::CompletionResult::success(
                                                {{terminal_message}, llm::FinishReason::Stop, 0})};
         }

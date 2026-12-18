@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace octopus::tool {
@@ -20,6 +21,8 @@ struct ApprovalRequest {
     const std::string &identity;
     const std::vector<std::string> &permissions;
     const nlohmann::json &arguments;
+    std::string_view call_id{};
+    std::string_view working_directory{};
 };
 
 class ApprovalRequester {

@@ -8,6 +8,8 @@ namespace octopus {
 enum class CliMode {
     Interactive,
     Ask,
+    Ping,
+    Status,
 };
 
 enum class CliModel {

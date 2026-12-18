@@ -5,7 +5,8 @@ namespace {
 
 octopus::tool::Outcome execute(const nlohmann::json &args,
                                const octopus::core::CancellationToken *cancel,
-                               octopus::tool::ActivitySink *sink) {
+                               octopus::tool::ActivitySink *sink,
+                               const octopus::infra::os::ExecutionContext *context) {
     using namespace octopus;
     const auto observer = [sink](infra::os::ProcessStream stream, std::string text) {
         if (sink)
@@ -13,7 +14,7 @@ octopus::tool::Outcome execute(const nlohmann::json &args,
                           std::move(text)});
     };
     auto response = infra::os::runProcess(
-        {"/bin/sh", {"-c", args.at("command").get<std::string>()}}, cancel, observer);
+        {"/bin/sh", {"-c", args.at("command").get<std::string>()}, context}, cancel, observer);
     if (const auto *error = std::get_if<infra::os::ProcessError>(&response))
         return tool::Outcome::failure(
             tool::DomainError::make("process_error", "Process operation failed", error->detail));

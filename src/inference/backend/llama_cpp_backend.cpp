@@ -200,13 +200,17 @@ struct LlamaCppBackend::Impl {
         model_params.n_gpu_layers = options.n_gpu_layers;
         /* Device selection is done before model load because llama.cpp decides */
         /* tensor placement while loading the GGUF. */
-        selected_devices = selectSingleGpuDevice();
+        if (options.n_gpu_layers > 0) {
+            selected_devices = selectSingleGpuDevice();
+        }
         if (!selected_devices.empty()) {
-            /* Single-device, no-split offload keeps local HIP behavior predictable. */
+            /* Keep inference on the selected Vulkan device. */
             model_params.devices = selected_devices.data();
             model_params.split_mode = LLAMA_SPLIT_MODE_NONE;
             model_params.main_gpu = 0;
         } else {
+            selected_devices.push_back(nullptr);
+            model_params.devices = selected_devices.data();
             model_params.n_gpu_layers = 0;
         }
         model.reset(llama_model_load_from_file(options.model_path.c_str(), model_params));
@@ -321,6 +325,10 @@ struct LlamaCppBackend::Impl {
             if (cancellationRequested(cancellation)) {
                 result.finish_reason = llm::FinishReason::Cancelled;
                 break;
+            }
+            if (decode_status < -1) {
+                return llm::InferenceResult::failure("failed to evaluate llama batch",
+                                                     llm::FailureKind::BackendUnavailable);
             }
             if (decode_status != 0) {
                 return backendError("failed to evaluate llama batch");
@@ -437,6 +445,12 @@ LlamaCppBackend::LlamaCppBackend(LlamaCppBackendOptions options)
     : impl_(std::make_unique<Impl>(std::move(options))) {}
 
 LlamaCppBackend::~LlamaCppBackend() = default;
+
+bool LlamaCppBackend::modelLoaded() const noexcept { return impl_->model != nullptr; }
+
+bool LlamaCppBackend::usesGpu() const noexcept {
+    return impl_->selected_devices.front() != nullptr;
+}
 
 llm::InferenceResult LlamaCppBackend::generate(const llm::CompiledPrompt &prompt,
                                                const llm::GenerationOptions &generation,

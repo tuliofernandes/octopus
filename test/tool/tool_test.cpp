@@ -401,7 +401,7 @@ TEST_CASE("handler owns structured output and operational status") {
     CHECK(result.output->at("partial") == true);
 }
 
-TEST_CASE("loader rejects ABI v3 before reading callbacks") {
+TEST_CASE("loader rejects ABI v6 before reading callbacks") {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / "octopus-legacy-module-test";
     const auto dir = root / "misc/hello_world";
@@ -411,7 +411,7 @@ TEST_CASE("loader rejects ABI v3 before reading callbacks") {
     fs::copy_file(LEGACY_MODULE_PATH, dir / (std::string("tool") + TOOL_MODULE_SUFFIX),
                   fs::copy_options::overwrite_existing);
     Registry registry;
-    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v6"));
+    CHECK_THROWS_WITH(loadTools(registry, root), Catch::Matchers::ContainsSubstring("ABI v7"));
     fs::remove_all(root);
 }
 

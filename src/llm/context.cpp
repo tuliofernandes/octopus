@@ -18,9 +18,20 @@ void appendAssistantResponse(Conversation &conversation, std::string text,
     conversation.messages.push_back({Role::Assistant, std::move(text), std::move(calls), {}});
 }
 
-std::string appendToolResult(Conversation &conversation, const tool::Result &result) {
+std::string appendToolResult(Conversation &conversation, const tool::Result &result,
+                             std::size_t max_history_bytes) {
     auto encoded =
         tool::resultPayload(result).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    if (max_history_bytes && nlohmann::json(encoded).dump().size() > max_history_bytes) {
+        auto metadata = result;
+        metadata.output.reset();
+        if (metadata.error)
+            metadata.error->details.reset();
+        auto payload = tool::resultPayload(metadata);
+        if (metadata.error)
+            payload["error"]["message"] = "Tool output exceeded the history limit.";
+        encoded = payload.dump();
+    }
     conversation.messages.push_back({Role::Tool, encoded, {}, result.call_id});
     return encoded;
 }

@@ -88,7 +88,7 @@ enum class FinishReason {
     Cancelled,
 };
 
-enum class FailureKind { Generic, InvalidResponse };
+enum class FailureKind { Generic, InvalidResponse, BackendUnavailable };
 
 template <typename Value> class Result final {
   public:

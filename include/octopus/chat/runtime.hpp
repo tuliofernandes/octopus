@@ -49,7 +49,13 @@ class Runtime final {
 
     TurnResult turn(const std::string &text, const core::CancellationToken *cancellation,
                     llm::CompletionSink *sink = nullptr, tool::ActivityObserver *observer = nullptr,
-                    const ToolTrace &trace = {}, const GenerationTrace &generation_trace = {});
+                    const ToolTrace &trace = {}, const GenerationTrace &generation_trace = {},
+                    std::size_t history_limit = 0);
+
+    std::size_t historyBytes() const;
+
+    /* Withdraw the just-completed answer if it could not be published. */
+    void withdrawLastAnswer();
 
     const llm::Conversation &history() const { return history_; }
 

@@ -4,32 +4,16 @@
 #include "octopus/cli/terminal_renderer.hpp"
 #include "octopus/llm/context.hpp"
 
-#include <optional>
 #include <ostream>
 #include <string>
-#include <sys/utsname.h>
 #include <utility>
 
 namespace octopus {
-namespace {
-
-constexpr int kAskRepeatLastN = 64;
-constexpr float kAskRepeatPenalty = 1.05F;
-
-} /* namespace */
-
 llm::CompletionRequest makeConversationRequest(const CliOptions &options,
                                                const llm::Conversation &conversation) {
-    struct utsname host;
-    const auto host_os =
-        uname(&host) == 0 ? std::optional<std::string>(host.sysname) : std::nullopt;
-
-    llm::GenerationOptions generation;
-    generation.max_tokens = options.n_predict;
-    generation.quiet = options.quiet;
-    generation.repeat_last_n = kAskRepeatLastN;
-    generation.repeat_penalty = kAskRepeatPenalty;
-    return chat::makeConversationRequest(generation, conversation, host_os);
+    return chat::makeConversationRequest(
+        chat::conversationGeneration(options.n_predict, options.quiet), conversation,
+        chat::hostOperatingSystem());
 }
 
 llm::CompletionRequest makeAskRequest(const CliOptions &options) {

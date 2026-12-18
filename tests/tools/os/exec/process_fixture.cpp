@@ -1,6 +1,8 @@
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -91,6 +93,8 @@ int main(int argc, char **argv) {
         if (!getcwd(cwd, sizeof(cwd)))
             return 1;
         std::cout << cwd;
+        if (argc > 2 && (fcntl(std::stoi(argv[2]), F_GETFD) != -1 || errno != EBADF))
+            return 2;
         const char *value = getenv("OCTOPUS_EXEC_TEST");
         if (value)
             std::cerr << value;

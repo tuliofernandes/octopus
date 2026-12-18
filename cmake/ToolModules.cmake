@@ -30,7 +30,8 @@ function(octopus_add_tool target)
     target_link_libraries(${target} PRIVATE nlohmann_json::nlohmann_json)
     set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "tool"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/share/octopus/tools/${resource}")
-    configure_file("${manifest}" "${CMAKE_BINARY_DIR}/share/octopus/tools/${resource}/manifest.json" COPYONLY)
+    configure_file("${manifest}" "${CMAKE_BINARY_DIR}/share/octopus/tools/${resource}/manifest.json"
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ COPYONLY)
     install(FILES "${manifest}" DESTINATION "share/octopus/tools/${resource}")
     install(TARGETS ${target} LIBRARY DESTINATION "share/octopus/tools/${resource}")
     set_property(GLOBAL APPEND PROPERTY OCTOPUS_TOOL_TARGETS ${target})
