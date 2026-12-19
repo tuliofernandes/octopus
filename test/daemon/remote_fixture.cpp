@@ -3,6 +3,8 @@
 #include "octopus/tool/resources.hpp"
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 namespace {
@@ -10,12 +12,28 @@ namespace {
 namespace llm = octopus::llm;
 using namespace std::chrono_literals;
 
+octopus::daemon::ResumeStamp readFixtureClock() noexcept {
+    const char *path = std::getenv("OCTOPUS_FIXTURE_RESUME_CLOCK");
+    if (path == nullptr)
+        return octopus::daemon::readSuspendedTime();
+    std::FILE *file = std::fopen(path, "r");
+    if (file == nullptr)
+        return std::nullopt;
+    long long milliseconds = 0;
+    const int fields = std::fscanf(file, "%lld", &milliseconds);
+    std::fclose(file);
+    if (fields != 1)
+        return std::nullopt;
+    return std::chrono::milliseconds(milliseconds);
+}
+
 class Fixture final : public llm::InferenceBackend, public llm::ChatTemplateEngine {
   public:
     llm::TemplateRenderResult render(const llm::ChatTemplateRequest &request) const override {
         std::string text;
         bool has_history = false;
         bool has_tool_result = false;
+        bool had_tool_result = false;
         bool has_oversize = false;
         for (const auto &message : request.messages) {
             has_history |= message.role == "assistant" && message.content == "first answer";
@@ -25,9 +43,12 @@ class Fixture final : public llm::InferenceBackend, public llm::ChatTemplateEngi
                 has_tool_result = false;
             }
             has_tool_result |= message.role == "tool";
+            had_tool_result |= message.role == "tool";
         }
         if (has_tool_result)
-            text = "tool completed";
+            text = text == "command oversize" ? "oversize" : "tool completed";
+        else if (text == "tool remembered")
+            text = had_tool_result ? "tool remembered" : "tool missing";
         else if (text == "history")
             text = has_history ? "history present" : "history absent";
         else if (text == "oversize remembered")
@@ -49,7 +70,7 @@ class Fixture final : public llm::InferenceBackend, public llm::ChatTemplateEngi
                 std::this_thread::sleep_for(2ms);
             }
         }
-        if (prompt.text == "command")
+        if (prompt.text == "command" || prompt.text == "command oversize")
             return llm::InferenceResult::success(
                 {"<tool_call>\n<function=os.exec>\n<parameter=command>\nprintf marker > marker\n"
                  "</parameter>\n</function>\n</tool_call>",
@@ -83,5 +104,5 @@ int main(int argc, char **argv) {
                                    },
                                    [&] { return backend.healthy; },
                                    [](const llm::CancellationToken *) {}, [] {}},
-                                  argv[1]);
+                                  argv[1], readFixtureClock);
 }

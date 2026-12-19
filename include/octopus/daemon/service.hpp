@@ -1,5 +1,6 @@
 #pragma once
 
+#include "octopus/daemon/resume_monitor.hpp"
 #include "octopus/llm/runtime.hpp"
 
 #include <filesystem>
@@ -23,6 +24,7 @@ struct BackendLifecycle {
 };
 
 int serve(llm::Runtime &runtime, BackendLifecycle backend,
-          const std::filesystem::path &tool_resources);
+          const std::filesystem::path &tool_resources,
+          ResumeClock resume_clock = readSuspendedTime);
 
 } /* namespace octopus::daemon */

@@ -128,7 +128,8 @@ set_target_properties(octopus_remote_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY
 add_test(NAME ipc-remote
         COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/daemon/remote_test.py
                 $<TARGET_FILE:octopus_remote_fixture> $<TARGET_FILE:octo>
-                ${CMAKE_BINARY_DIR}/share/octopus/tools)
+                ${CMAKE_BINARY_DIR}/share/octopus/tools
+                ${CMAKE_CURRENT_BINARY_DIR}/stateful-fixtures)
 add_test(NAME ipc-start
         COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/ipc/start_test.py)
 
@@ -200,6 +201,7 @@ foreach(mode stateful stateful_incomplete)
                 "${CMAKE_CURRENT_BINARY_DIR}/${mode}-fixtures/test/stateful/manifest.json" COPYONLY)
         add_dependencies(octopus_tool_tests octopus_${mode}_tool)
 endforeach()
+add_dependencies(octopus_remote_fixture octopus_stateful_tool)
 target_compile_definitions(octopus_stateful_incomplete_tool PRIVATE OCTOPUS_STATEFUL_FIXTURE_INCOMPLETE=1)
 target_compile_definitions(octopus_tool_tests PRIVATE
         STATEFUL_FIXTURE_ROOT="${CMAKE_CURRENT_BINARY_DIR}/stateful-fixtures"

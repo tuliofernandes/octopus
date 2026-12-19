@@ -1,8 +1,11 @@
 #include "octopus/tool/module.hpp"
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -29,6 +32,14 @@ void *create() {
 
 void destroy(void *context) {
     record("destroy");
+    if (const auto *gate = std::getenv("OCTOPUS_STATEFUL_FIXTURE_DESTROY_GATE")) {
+        using namespace std::chrono_literals;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        std::error_code error;
+        while (std::chrono::steady_clock::now() < deadline && !std::filesystem::exists(gate, error))
+            std::this_thread::sleep_for(5ms);
+        record("destroyed");
+    }
     delete static_cast<State *>(context);
 }
 

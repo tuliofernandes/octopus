@@ -161,8 +161,11 @@ class Registry {
 };
 
 /* Discover manifests and load their accompanying in-process libraries. */
-void loadTools(Registry &registry, const std::filesystem::path &root,
-               std::shared_ptr<const infra::os::ExecutionContext> context = {});
+void loadTools(Registry &registry, const std::filesystem::path &root);
+
+class TrustedToolRoot;
+void loadTools(Registry &registry, const TrustedToolRoot &root,
+               std::shared_ptr<const infra::os::ExecutionContext> context);
 
 class Executor {
   public:

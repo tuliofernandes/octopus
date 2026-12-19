@@ -6,6 +6,7 @@
 #include "octopus/infra/os/process.hpp"
 #include "octopus/ipc/server.hpp"
 #include "octopus/llm/context.hpp"
+#include "octopus/tool/resources.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,17 +49,38 @@ constexpr std::size_t total_history = 64 * 1024 * 1024;
 
 class Cancellation final : public llm::CancellationToken {
   public:
-    explicit Cancellation(ResumeStamp stamp = {}) : resume_stamp_(stamp) {}
+    Cancellation() = default;
+
+    Cancellation(ResumeStamp stamp, ResumeClock clock)
+        : resume_stamp_(stamp), resume_clock_(clock) {}
 
     bool isCancellationRequested() const noexcept override {
-        return cancelled_.load() || resumedSince(resume_stamp_);
+        if (cancelled_.load())
+            return true;
+        if (!resume_clock_)
+            return false;
+        const auto state = compareResumeSamples(resume_stamp_, resume_clock_());
+        if (state == ResumeState::Resumed ||
+            (approval_started_.load() && state == ResumeState::Unobservable)) {
+            cancelled_.store(true);
+            return true;
+        }
+        return false;
+    }
+
+    /* The same token guards the reply, policy return and final process spawn. */
+    bool beginApproval() noexcept {
+        approval_started_.store(true);
+        return !isCancellationRequested();
     }
 
     void cancel() noexcept { cancelled_.store(true); }
 
   private:
-    std::atomic<bool> cancelled_{false};
+    mutable std::atomic<bool> cancelled_{false};
+    std::atomic<bool> approval_started_{false};
     const ResumeStamp resume_stamp_;
+    const ResumeClock resume_clock_ = nullptr;
 };
 
 class Signals {
@@ -143,9 +165,9 @@ struct Session;
 class Work {
   public:
     Work(ConnectionId connection_id, const Message &message, std::shared_ptr<Session> session,
-         ipc::Server &server, ResumeStamp resume_stamp)
+         ipc::Server &server, ResumeStamp resume_stamp, ResumeClock resume_clock)
         : connection(connection_id), request(message), chat(std::move(session)),
-          cancellation(resume_stamp), server_(server) {}
+          cancellation(resume_stamp, resume_clock), server_(server) {}
 
     bool send(Type type, Json payload) {
         if (server_.post(connection, {type, request.request_id, std::move(payload)}))
@@ -162,7 +184,7 @@ class Work {
 
     ApprovalDecision approve(const tool::ApprovalRequest &proposal,
                              const infra::os::ExecutionContext &context) {
-        if (cancellation.isCancellationRequested())
+        if (!cancellation.beginApproval())
             return ApprovalDecision::Cancel;
         if (!context.supported() || !context.matches())
             return ApprovalDecision::Deny;
@@ -251,7 +273,7 @@ class SessionApproval final : public tool::ApprovalRequester {
 
 struct Session {
     Session(llm::Runtime &llm, std::shared_ptr<const infra::os::ExecutionContext> execution_context,
-            const std::filesystem::path &tools, std::atomic<std::size_t> &total, bool debug_tools)
+            const tool::TrustedToolRoot &tools, std::atomic<std::size_t> &total, bool debug_tools)
         : context(std::move(execution_context)), approval(*context), policy(approval),
           executor(registry, policy),
           runtime(llm, registry, executor,
@@ -349,9 +371,17 @@ Message completed(Work &work, const std::string &response) {
 class Service {
   public:
     Service(ipc::Server &server, llm::Runtime &runtime, BackendLifecycle backend,
-            const std::filesystem::path &tools)
-        : server_(server), runtime_(runtime), backend_(std::move(backend)), tools_(tools) {
-        status_["chat_available"] = !tools.empty();
+            const std::filesystem::path &tools, ResumeClock resume_clock)
+        : server_(server), runtime_(runtime), backend_(std::move(backend)),
+          resume_clock_(resume_clock) {
+        if (!tools.empty()) {
+            try {
+                tools_.emplace(tools);
+            } catch (const std::runtime_error &) {
+                /* Ask and status are independent of the native tool catalog. */
+            }
+        }
+        status_["chat_available"] = tools_.has_value();
     }
 
     void run(Signals &signals) {
@@ -500,7 +530,8 @@ class Service {
             server_.post(
                 id, error(number, "session_state", "The chat session is in an invalid state."));
         } else {
-            active_ = std::make_shared<Work>(id, message, connection.chat, server_, resume_stamp_);
+            active_ = std::make_shared<Work>(id, message, connection.chat, server_, resume_stamp_,
+                                             resume_clock_);
             wakeup_.notify_one();
         }
     }
@@ -511,8 +542,14 @@ class Service {
     }
 
     void checkResumeLocked() {
-        if (recovering_ || status_["state"] == "unavailable" ||
-            stopping_.isCancellationRequested() || !resumedSince(resume_stamp_))
+        if (recovering_ || status_["state"] == "unavailable" || stopping_.isCancellationRequested())
+            return;
+        const auto sample = resume_clock_();
+        if (!resume_stamp_) {
+            resume_stamp_ = sample;
+            return;
+        }
+        if (compareResumeSamples(resume_stamp_, sample) != ResumeState::Resumed)
             return;
         if (status_["state"] == "ready")
             publishPendingLocked();
@@ -533,7 +570,7 @@ class Service {
     bool startBackend() {
         {
             std::lock_guard lock(mutex_);
-            resume_stamp_ = readSuspendedTime();
+            resume_stamp_ = resume_clock_();
         }
         auto result = backend_.start(&stopping_);
         const bool ready = result.ready && !stopping_.isCancellationRequested();
@@ -570,8 +607,10 @@ class Service {
         } catch (const std::exception &) {
             return error(id, "invalid_cwd", "The session directory could not be opened.");
         }
+        if (!tools_)
+            return error(id, "catalog_unavailable", "The tool catalog could not be loaded.");
         try {
-            work.chat = std::make_shared<Session>(runtime_, std::move(context), tools_, history_,
+            work.chat = std::make_shared<Session>(runtime_, std::move(context), *tools_, history_,
                                                   payload.value("debug", false));
         } catch (const std::exception &) {
             return error(id, "catalog_unavailable", "The tool catalog could not be loaded.");
@@ -799,9 +838,11 @@ class Service {
     ipc::Server &server_;
     llm::Runtime &runtime_;
     BackendLifecycle backend_;
-    const std::filesystem::path &tools_;
+    std::optional<tool::TrustedToolRoot> tools_;
     std::atomic<std::size_t> history_{0};
     std::map<ConnectionId, Connection> connections_;
+    /* Only the executor creates sessions, and it drains this queue before each request.
+     * It can therefore hold at most one disconnect per live connection plus one new session. */
     std::vector<std::shared_ptr<Session>> retired_;
     std::shared_ptr<Work> active_;
     std::mutex mutex_;
@@ -810,6 +851,7 @@ class Service {
     std::atomic<bool> failed_{false};
     bool recovering_ = false;
     ResumeStamp resume_stamp_;
+    const ResumeClock resume_clock_;
     std::uint64_t epoch_ = 0;
     Json status_ = {{"state", "pending"}, {"profile", "qwen35"}, {"epoch", 0}};
 };
@@ -817,7 +859,7 @@ class Service {
 } /* namespace */
 
 int serve(llm::Runtime &runtime, BackendLifecycle backend,
-          const std::filesystem::path &tool_resources) {
+          const std::filesystem::path &tool_resources, ResumeClock resume_clock) {
     for (int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO}) {
         if (fcntl(fd, F_GETFD) == -1 && errno == EBADF) {
             if (open("/dev/null", O_RDWR) != fd)
@@ -830,7 +872,7 @@ int serve(llm::Runtime &runtime, BackendLifecycle backend,
         logEvent(STDOUT_FILENO, "octopusd started\n");
         if (server.usedFallback())
             logEvent(STDERR_FILENO, "octopusd using_home_runtime_directory\n");
-        Service service(server, runtime, std::move(backend), tool_resources);
+        Service service(server, runtime, std::move(backend), tool_resources, resume_clock);
         service.run(signals);
         logEvent(STDOUT_FILENO, "octopusd stopped\n");
         return service.failed() ? 1 : 0;

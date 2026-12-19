@@ -6,6 +6,8 @@ if [ "$#" -ne 0 ]; then
     exit 2
 fi
 
+umask 022
+
 CDPATH= cd -- "$(dirname -- "$0")"
 rm -rf -- build
 

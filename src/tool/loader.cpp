@@ -1,4 +1,5 @@
 #include "octopus/tool/module.hpp"
+#include "octopus/tool/resources.hpp"
 #include "octopus/tool/tool.hpp"
 
 #include <algorithm>
@@ -23,18 +24,9 @@ void requireTrusted(const std::filesystem::path &path, bool directory) {
         throw std::runtime_error("untrusted Octopus tool resource: " + path.string());
 }
 
-} /* namespace */
-
-void loadTools(Registry &registry, const std::filesystem::path &root,
-               std::shared_ptr<const infra::os::ExecutionContext> context) {
+void loadNativeTools(Registry &registry, const std::filesystem::path &root,
+                     std::shared_ptr<const infra::os::ExecutionContext> context) {
     namespace fs = std::filesystem;
-    if (context) {
-        if (!root.is_absolute())
-            throw std::runtime_error("an absolute tool resource root is required");
-        requireTrusted(root.parent_path().parent_path(), true);
-        requireTrusted(root.parent_path(), true);
-        requireTrusted(root, true);
-    }
 
     std::vector<fs::path> manifests;
     for (const auto &category : fs::directory_iterator(root)) {
@@ -114,6 +106,21 @@ void loadTools(Registry &registry, const std::filesystem::path &root,
                              : ProposalKey{}))
             throw std::runtime_error("failed to register tool: " + dir.string());
     }
+}
+
+} /* namespace */
+
+void loadTools(Registry &registry, const std::filesystem::path &root) {
+    loadNativeTools(registry, root, {});
+}
+
+void loadTools(Registry &registry, const TrustedToolRoot &root,
+               std::shared_ptr<const infra::os::ExecutionContext> context) {
+    if (!context)
+        throw std::runtime_error("a trusted tool catalog requires an execution context");
+    const auto path = root.anchoredPath();
+    requireTrusted(path, true);
+    loadNativeTools(registry, path, std::move(context));
 }
 
 } /* namespace octopus::tool */

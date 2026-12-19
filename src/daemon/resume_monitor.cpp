@@ -35,11 +35,11 @@ ResumeStamp readSuspendedTime() noexcept {
 #endif
 }
 
-bool resumedSince(ResumeStamp baseline) noexcept {
-    if (!baseline)
-        return false;
-    const auto current = readSuspendedTime();
-    return current && *current - *baseline >= suspend_threshold;
+ResumeState compareResumeSamples(ResumeStamp baseline, ResumeStamp current) noexcept {
+    if (!baseline || !current)
+        return ResumeState::Unobservable;
+    return *current - *baseline >= suspend_threshold ? ResumeState::Resumed
+                                                     : ResumeState::Unchanged;
 }
 
 bool ResumeDetector::observe(std::optional<std::chrono::nanoseconds> suspended) {
@@ -49,7 +49,7 @@ bool ResumeDetector::observe(std::optional<std::chrono::nanoseconds> suspended) 
         baseline_ = suspended;
         return false;
     }
-    if (*suspended - *baseline_ < suspend_threshold)
+    if (compareResumeSamples(baseline_, suspended) != ResumeState::Resumed)
         return false;
     baseline_ = suspended;
     return true;

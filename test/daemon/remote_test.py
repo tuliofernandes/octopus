@@ -13,7 +13,7 @@ import tempfile
 import termios
 import time
 
-fixture, octo, resources = (os.path.abspath(path) for path in sys.argv[1:])
+fixture, octo, resources, stateful_resources = (os.path.abspath(path) for path in sys.argv[1:])
 
 
 def run(*args, environment=None, **kwargs):
@@ -113,6 +113,8 @@ with tempfile.TemporaryDirectory(prefix="octopus-remote-", dir="/var/tmp") as tm
             third = subprocess.Popen([octo], env=env, cwd=cwd, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
+                time.sleep(0.15)
+                assert third.poll() is None, third.communicate()
                 first.send("cancel", request=slow)
                 assert first.receive()["type"] == "cancelled"
                 out, err = third.communicate(b"third client\n", timeout=6)
@@ -127,6 +129,23 @@ with tempfile.TemporaryDirectory(prefix="octopus-remote-", dir="/var/tmp") as tm
         finally:
             first.close()
             second.close()
+
+        effect = base / "accepted-effect"
+        effect.mkdir()
+        client = Connection()
+        try:
+            assert client.request("open_chat", cwd=str(effect), profile="qwen35",
+                                  epoch=epoch)["type"] == "completed"
+            request = client.send("turn", text="command oversize", epoch=epoch)
+            approval = until(client, "approval_required")["payload"]
+            client.send("approval_reply", request=request, allow=True,
+                        challenge=approval["challenge"], call_id=approval["call_id"])
+            assert until(client, "error")["payload"]["code"] == "response_limit"
+            assert (effect / "marker").read_text() == "marker"
+            assert client.request("turn", text="oversize remembered", epoch=epoch)["payload"]["text"] == "oversize absent"
+            assert client.request("turn", text="tool remembered", epoch=epoch)["payload"]["text"] == "tool remembered"
+        finally:
+            client.close()
 
         denied = run(input=b"command\nyes\n")
         assert denied.returncode == 0 and not (cwd / "marker").exists(), denied
@@ -214,23 +233,140 @@ with tempfile.TemporaryDirectory(prefix="octopus-remote-", dir="/var/tmp") as tm
     runtime = base / "untrusted-catalog-runtime"
     runtime.mkdir(mode=0o700)
     alternate = dict(env, XDG_RUNTIME_DIR=str(runtime))
-    catalog = base / "share" / "octopus" / "tools"
+    prefix = base / "nested" / "unsafe-prefix"
+    catalog = prefix / "share" / "octopus" / "tools"
     shutil.copytree(resources, catalog)
     module = next((catalog / "os" / "exec").glob("tool.*"))
+
+    def assert_catalog_refused(path):
+        daemon = subprocess.Popen([fixture, str(path)], env=alternate,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            epoch = wait_ready(daemon, alternate)
+            client = Connection(alternate)
+            try:
+                response = client.request("open_chat", profile="qwen35", epoch=epoch, cwd=str(cwd))
+                assert response["payload"].get("code") == "catalog_unavailable", response
+                assert client.request("status")["payload"]["chat_available"] is False
+                assert run("ask", "ask still available", environment=alternate).stdout == b"ask still available\n"
+            finally:
+                client.close()
+        finally:
+            daemon.terminate()
+            daemon.communicate(timeout=6)
+            assert daemon.returncode == 0
+
     module.chmod(0o766)
-    daemon = subprocess.Popen([fixture, str(catalog)], env=alternate,
+    assert_catalog_refused(catalog)
+    module.chmod(0o755)
+    prefix.chmod(0o775)
+    assert_catalog_refused(catalog)
+    prefix.chmod(0o755)
+    alias = base / "alias"
+    alias.symlink_to(prefix.parent, target_is_directory=True)
+    assert_catalog_refused(alias / prefix.name / "share" / "octopus" / "tools")
+
+    clock = base / "resume-clock"
+    def set_clock(value):
+        new = base / "sample"
+        new.write_text(value)
+        new.replace(clock)
+
+    def assert_approval_invalidated(baseline, current, should_recover):
+        set_clock(baseline)
+        clock_env = dict(alternate, OCTOPUS_FIXTURE_RESUME_CLOCK=str(clock))
+        daemon = subprocess.Popen([fixture, resources], env=clock_env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        approval_dir = base / "approval-directory"
+        approval_dir.mkdir(exist_ok=True)
+        client = None
+        try:
+            epoch = wait_ready(daemon, clock_env)
+            client = Connection(clock_env)
+            assert client.request("open_chat", cwd=str(approval_dir), profile="qwen35",
+                                  epoch=epoch)["type"] == "completed"
+            request = client.send("turn", text="command", epoch=epoch)
+            approval = until(client, "approval_required")["payload"]
+            set_clock(current)
+            client.send("approval_reply", request=request, allow=True,
+                        challenge=approval["challenge"], call_id=approval["call_id"])
+            terminal = until(client, "error", "cancelled", "completed")
+            assert terminal["type"] != "completed", terminal
+            assert not (approval_dir / "marker").exists()
+            if should_recover:
+                assert wait_ready(daemon, clock_env) > epoch
+            else:
+                set_clock(baseline)
+                assert wait_ready(daemon, clock_env) == epoch
+        finally:
+            if client is not None:
+                client.close()
+            daemon.terminate()
+            daemon.communicate(timeout=6)
+            assert daemon.returncode == 0
+
+    assert_approval_invalidated("0", "unobservable", False)
+    assert_approval_invalidated("0", "3000", True)
+
+    set_clock("unobservable")
+    clock_env = dict(alternate, OCTOPUS_FIXTURE_RESUME_CLOCK=str(clock))
+    daemon = subprocess.Popen([fixture, resources], env=clock_env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        epoch = wait_ready(daemon, alternate)
-        client = Connection(alternate)
+        epoch = wait_ready(daemon, clock_env)
+        client = Connection(clock_env)
+        approval_dir = base / "approval-directory"
         try:
-            response = client.request("open_chat", profile="qwen35", epoch=epoch, cwd=str(cwd))
-            assert response["payload"]["code"] == "catalog_unavailable", response
-            assert client.request("status")["payload"]["chat_available"] is False
-            assert run("ask", "ask still available", environment=alternate).stdout == b"ask still available\n"
+            assert client.request("open_chat", cwd=str(approval_dir), profile="qwen35",
+                                  epoch=epoch)["type"] == "completed"
+            refused = client.request("turn", text="command", epoch=epoch)
+            assert refused["type"] == "cancelled", refused
+            assert not (approval_dir / "marker").exists()
+            set_clock("1000")
+            request = client.send("turn", text="command", epoch=epoch)
+            approval = until(client, "approval_required")["payload"]
+            client.send("approval_reply", request=request, allow=True,
+                        challenge=approval["challenge"], call_id=approval["call_id"])
+            assert until(client, "completed")["payload"]["text"] == "tool completed"
+            assert (approval_dir / "marker").read_text() == "marker"
         finally:
             client.close()
     finally:
         daemon.terminate()
         daemon.communicate(timeout=6)
         assert daemon.returncode == 0
+
+    slow_catalog = base / "slow-destruction" / "share" / "octopus" / "tools"
+    shutil.copytree(stateful_resources, slow_catalog)
+    for directory in (slow_catalog.parent, slow_catalog.parent.parent,
+                      slow_catalog.parent.parent.parent):
+        directory.chmod(0o755)
+    (slow_catalog / "test" / "stateful" / "manifest.json").chmod(0o644)
+    log = base / "lifetime-log"
+    release = base / "release-destruction"
+    lifetime_env = dict(alternate, OCTOPUS_STATEFUL_FIXTURE_LOG=str(log),
+                        OCTOPUS_STATEFUL_FIXTURE_DESTROY_GATE=str(release))
+    daemon = subprocess.Popen([fixture, str(slow_catalog)], env=lifetime_env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        epoch = wait_ready(daemon, lifetime_env)
+        client = Connection(lifetime_env)
+        try:
+            opened = client.request("open_chat", cwd=str(cwd), profile="qwen35", epoch=epoch)
+            assert opened["type"] == "completed", opened
+        finally:
+            client.close()
+        deadline = time.monotonic() + 3
+        while "destroy" not in log.read_text().splitlines():
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        ping = subprocess.run([octo, "--ping"], env=lifetime_env, cwd=cwd,
+                              capture_output=True, timeout=1)
+        assert ping.stdout == b"pong\n", ping
+        assert "destroyed" not in log.read_text().splitlines()
+    finally:
+        release.touch()
+        daemon.terminate()
+        daemon.communicate(timeout=6)
+        assert daemon.returncode == 0
+    assert "destroyed" in log.read_text().splitlines()

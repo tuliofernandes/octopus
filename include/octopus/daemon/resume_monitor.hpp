@@ -11,8 +11,12 @@ namespace octopus::daemon {
 
 using ResumeStamp = std::optional<std::chrono::nanoseconds>;
 
+using ResumeClock = ResumeStamp (*)() noexcept;
+
 ResumeStamp readSuspendedTime() noexcept;
-bool resumedSince(ResumeStamp baseline) noexcept;
+enum class ResumeState { Unchanged, Resumed, Unobservable };
+
+ResumeState compareResumeSamples(ResumeStamp baseline, ResumeStamp current) noexcept;
 
 class ResumeDetector {
   public:
