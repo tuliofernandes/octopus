@@ -406,45 +406,62 @@ class Service {
         wakeup_.notify_one();
     }
 
-    void handle(ConnectionId id, const Message &message) {
+    bool ownsActiveWork(ConnectionId id, std::uint64_t request) const {
+        return active_ && active_->connection == id && active_->request.request_id == request;
+    }
+
+    void cancelWorkLocked(ConnectionId id, const Message &message) {
+        require(message.payload.empty());
+        const auto number = message.request_id;
+        const auto connection = connections_.find(id);
+        if (ownsActiveWork(id, number))
+            active_->cancel();
+        else if (connection == connections_.end() || number != connection->second.last_turn)
+            server_.reject(id, error(number, "unknown_request", "Unknown cancellation target."));
+    }
+
+    void replyToApprovalLocked(ConnectionId id, const Message &message) {
         const auto number = message.request_id;
         const auto &payload = message.payload;
+        const bool owned = ownsActiveWork(id, number);
+        const bool valid = payload.size() == 3 && payload.contains("challenge") &&
+                           payload["challenge"].is_string() && payload.contains("call_id") &&
+                           payload["call_id"].is_string() && payload.contains("allow") &&
+                           payload["allow"].is_boolean();
+        if (owned && valid && active_->reply(payload))
+            return;
+        if (owned)
+            active_->cancel();
+        server_.reject(id, error(number, "invalid_approval", "Invalid approval reply."));
+    }
+
+    void handle(ConnectionId id, const Message &message) {
         std::lock_guard lock(mutex_);
         checkResumeLocked();
         switch (message.type) {
         case Type::Ping:
-            require(payload.empty());
-            server_.post(id, {Type::Pong, number});
+            require(message.payload.empty());
+            server_.post(id, {Type::Pong, message.request_id});
             return;
         case Type::Status:
-            require(payload.empty());
-            server_.post(id, {Type::Completed, number, status_});
+            require(message.payload.empty());
+            server_.post(id, {Type::Completed, message.request_id, status_});
             return;
-        case Type::Cancel: {
-            require(payload.empty());
-            const auto connection = connections_.find(id);
-            if (active_ && active_->connection == id && active_->request.request_id == number)
-                active_->cancel();
-            else if (connection == connections_.end() || number != connection->second.last_turn)
-                server_.reject(id,
-                               error(number, "unknown_request", "Unknown cancellation target."));
+        case Type::Cancel:
+            cancelWorkLocked(id, message);
+            return;
+        case Type::ApprovalReply:
+            replyToApprovalLocked(id, message);
+            return;
+        default:
+            admitWorkLocked(id, message);
+        }
+    }
 
-            return;
-        }
-        case Type::ApprovalReply: {
-            const bool owned =
-                active_ && active_->connection == id && active_->request.request_id == number;
-            const bool valid = payload.size() == 3 && payload.contains("challenge") &&
-                               payload["challenge"].is_string() && payload.contains("call_id") &&
-                               payload["call_id"].is_string() && payload.contains("allow") &&
-                               payload["allow"].is_boolean() && owned && active_->reply(payload);
-            if (!valid) {
-                if (owned)
-                    active_->cancel();
-                server_.reject(id, error(number, "invalid_approval", "Invalid approval reply."));
-            }
-            return;
-        }
+    void admitWorkLocked(ConnectionId id, const Message &message) {
+        const auto number = message.request_id;
+        const auto &payload = message.payload;
+        switch (message.type) {
         case Type::OpenChat:
             require(payload.contains("cwd") && payload["cwd"].is_string() &&
                     (payload.size() == 3 || (payload.size() == 4 && payload.contains("debug") &&
@@ -543,47 +560,46 @@ class Service {
         return ready;
     }
 
-    Message runWork(Work &work) {
+    Message openSession(Work &work) {
         const auto id = work.request.request_id;
         const auto &payload = work.request.payload;
-        if (work.cancellation.isCancellationRequested())
+        std::shared_ptr<const infra::os::ExecutionContext> context;
+        try {
+            context =
+                std::make_shared<infra::os::ExecutionContext>(payload["cwd"].get<std::string>());
+        } catch (const std::exception &) {
+            return error(id, "invalid_cwd", "The session directory could not be opened.");
+        }
+        try {
+            work.chat = std::make_shared<Session>(runtime_, std::move(context), tools_, history_,
+                                                  payload.value("debug", false));
+        } catch (const std::exception &) {
+            return error(id, "catalog_unavailable", "The tool catalog could not be loaded.");
+        }
+        return {Type::Completed, id};
+    }
+
+    Message ask(Work &work, const std::string &text) {
+        const auto id = work.request.request_id;
+        llm::Conversation conversation;
+        llm::appendUserInput(conversation, text);
+        auto request = chat::makeConversationRequest(chat::conversationGeneration(), conversation,
+                                                     chat::hostOperatingSystem());
+        request.cancellation = &work.cancellation;
+        auto result = runtime_.complete(request);
+        if (work.cancellation.isCancellationRequested() ||
+            (result && result.value().finish_reason == llm::FinishReason::Cancelled))
             return {Type::Cancelled, id};
-        if (work.request.type == Type::OpenChat) {
-            std::shared_ptr<const infra::os::ExecutionContext> context;
-            try {
-                context = std::make_shared<infra::os::ExecutionContext>(
-                    payload["cwd"].get<std::string>());
-            } catch (const std::exception &) {
-                return error(id, "invalid_cwd", "The session directory could not be opened.");
-            }
-            try {
-                work.chat = std::make_shared<Session>(runtime_, std::move(context), tools_,
-                                                      history_, payload.value("debug", false));
-            } catch (const std::exception &) {
-                return error(id, "catalog_unavailable", "The tool catalog could not be loaded.");
-            }
-            return {Type::Completed, id};
-        }
+        if (!result)
+            return error(id, "inference_failed", "Inference could not complete the request.");
+        if (!result.value().response.tool_calls.empty())
+            return error(id, "unexpected_tool",
+                         "Model returned an unexpected tool call in ask mode.");
+        return completed(work, result.value().response.text);
+    }
 
-        const auto &text = payload["text"].get_ref<const std::string &>();
-        if (work.request.type == Type::Ask) {
-            llm::Conversation conversation;
-            llm::appendUserInput(conversation, text);
-            auto request = chat::makeConversationRequest(chat::conversationGeneration(),
-                                                         conversation, chat::hostOperatingSystem());
-            request.cancellation = &work.cancellation;
-            auto result = runtime_.complete(request);
-            if (work.cancellation.isCancellationRequested() ||
-                (result && result.value().finish_reason == llm::FinishReason::Cancelled))
-                return {Type::Cancelled, id};
-            if (!result)
-                return error(id, "inference_failed", "Inference could not complete the request.");
-            if (!result.value().response.tool_calls.empty())
-                return error(id, "unexpected_tool",
-                             "Model returned an unexpected tool call in ask mode.");
-            return completed(work, result.value().response.text);
-        }
-
+    Message turn(Work &work, const std::string &text) {
+        const auto id = work.request.request_id;
         auto &session = *work.chat;
         session.approval.work = &work;
 
@@ -644,95 +660,126 @@ class Service {
         return error(id, "inference_failed", "Inference could not complete the request.");
     }
 
+    Message runWork(Work &work) {
+        if (work.cancellation.isCancellationRequested())
+            return {Type::Cancelled, work.request.request_id};
+        if (work.request.type == Type::OpenChat)
+            return openSession(work);
+        const auto &text = work.request.payload["text"].get_ref<const std::string &>();
+        return work.request.type == Type::Ask ? ask(work, text) : turn(work, text);
+    }
+
+    Message executeWork(Work &work) {
+        backend_.set_cancellation(&work.cancellation);
+
+        Message result{Type::Error, work.request.request_id};
+        try {
+            result = runWork(work);
+        } catch (...) {
+            result = error(work.request.request_id, "request_failed",
+                           "The daemon could not complete the request.");
+        }
+        backend_.set_cancellation(nullptr);
+        return result;
+    }
+
+    struct ExecutorInput {
+        std::shared_ptr<Work> work;
+        bool recovery_requested;
+    };
+
+    ExecutorInput waitForWork() {
+        /* Release native module owners after dropping the admission mutex. */
+        std::vector<std::shared_ptr<Session>> retired;
+        std::unique_lock lock(mutex_);
+        wakeup_.wait_for(lock, 200ms, [&] {
+            return active_ || recovering_ || !retired_.empty() ||
+                   stopping_.isCancellationRequested();
+        });
+        retired.swap(retired_);
+        return {active_, recovering_};
+    }
+
+    bool publishResultLocked(Work &work, Message result, bool lost_backend) {
+        if (result.type == Type::Error &&
+            result.payload.value("code", "") == std::string_view("catalog_unavailable"))
+            status_["chat_available"] = false;
+
+        const auto connection = connections_.find(work.connection);
+        if (connection == connections_.end())
+            return false;
+
+        if (work.cancellation.isCancellationRequested()) {
+            result = {Type::Cancelled, work.request.request_id};
+        } else if (lost_backend && result.type == Type::Error) {
+            result = error(work.request.request_id, "backend_restarted",
+                           "Inference was interrupted. Submit a new prompt after recovery.", true);
+        }
+
+        if (result.type == Type::Completed) {
+            if (work.request.type == Type::OpenChat) {
+                connection->second.chat = work.chat;
+                status_["chat_available"] = true;
+            }
+            for (const auto &chunk : work.response_chunks) {
+                if (!server_.post(work.connection, chunk))
+                    return false;
+            }
+        }
+        return server_.post(work.connection, result) && result.type == Type::Completed;
+    }
+
+    struct FinishedWork {
+        Work &work;
+        Message result;
+    };
+
+    bool finishWork(std::optional<FinishedWork> finished, bool lost_backend) {
+        bool recover;
+        bool answer_published = false;
+        {
+            std::lock_guard lock(mutex_);
+            checkResumeLocked();
+            recover = std::exchange(recovering_, false) || lost_backend;
+            if (lost_backend && status_["state"] == "ready")
+                publishPendingLocked();
+            if (finished) {
+                answer_published =
+                    publishResultLocked(finished->work, std::move(finished->result), lost_backend);
+                active_.reset();
+            }
+        }
+
+        if (finished && finished->work.request.type == Type::Turn) {
+            auto &work = finished->work;
+            if (work.answer_committed && !answer_published)
+                work.chat->runtime.withdrawLastAnswer();
+            work.chat->accountHistory();
+        }
+        return recover;
+    }
+
     void execute() {
-        bool ready = false;
         try {
             {
                 std::lock_guard lock(mutex_);
                 publishPendingLocked();
             }
-            ready = startBackend();
+            bool ready = startBackend();
             while (!stopping_.isCancellationRequested()) {
-                std::shared_ptr<Work> work;
-                bool recover = false;
-                std::vector<std::shared_ptr<Session>> retired;
-                {
-                    std::unique_lock lock(mutex_);
-                    wakeup_.wait_for(lock, 200ms, [&] {
-                        return active_ || recovering_ || !retired_.empty() ||
-                               stopping_.isCancellationRequested();
-                    });
-                    work = active_;
-                    recover = recovering_;
-                    retired.swap(retired_);
-                }
-                retired.clear();
+                auto [work, recovery_requested] = waitForWork();
                 if (stopping_.isCancellationRequested())
                     break;
-                if (!work && !recover && (!ready || backend_.healthy()))
+                if (!work && !recovery_requested && (!ready || backend_.healthy()))
                     continue;
 
-                std::optional<Message> result;
-                if (work) {
-                    backend_.set_cancellation(&work->cancellation);
-                    try {
-                        result = runWork(*work);
-                    } catch (...) {
-                        result = error(work->request.request_id, "request_failed",
-                                       "The daemon could not complete the request.");
-                    }
-                    backend_.set_cancellation(nullptr);
-                }
-
+                std::optional<FinishedWork> finished;
+                if (work)
+                    finished.emplace(FinishedWork{*work, executeWork(*work)});
                 const bool lost_backend = ready && !backend_.healthy();
-                bool answer_published = false;
-                {
-                    std::lock_guard lock(mutex_);
-                    checkResumeLocked();
-                    recover = std::exchange(recovering_, false) || lost_backend;
-                    if (lost_backend && status_["state"] == "ready")
-                        publishPendingLocked();
-                    if (work) {
-                        const auto connection = connections_.find(work->connection);
-                        if (result->type == Type::Error &&
-                            result->payload.value("code", "") ==
-                                std::string_view("catalog_unavailable"))
-                            status_["chat_available"] = false;
-                        if (connection != connections_.end()) {
-                            if (work->cancellation.isCancellationRequested()) {
-                                result = Message{Type::Cancelled, work->request.request_id};
-                            } else if (lost_backend && result->type == Type::Error) {
-                                result = error(work->request.request_id, "backend_restarted",
-                                               "Inference was interrupted. Submit a new prompt "
-                                               "after recovery.",
-                                               true);
-                            }
-                            if (work->request.type == Type::OpenChat &&
-                                result->type == Type::Completed) {
-                                connection->second.chat = work->chat;
-                                status_["chat_available"] = true;
-                            }
-                            bool queued = true;
-                            if (result->type == Type::Completed) {
-                                for (const auto &chunk : work->response_chunks) {
-                                    if (!server_.post(work->connection, chunk)) {
-                                        queued = false;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (queued && server_.post(work->connection, *result))
-                                answer_published = result->type == Type::Completed;
-                        }
-                        active_.reset();
-                    }
-                }
-                if (work && work->request.type == Type::Turn) {
-                    if (work->answer_committed && !answer_published)
-                        work->chat->runtime.withdrawLastAnswer();
-                    work->chat->accountHistory();
-                }
-                if (recover && !stopping_.isCancellationRequested()) {
+
+                if (finishWork(std::move(finished), lost_backend) &&
+                    !stopping_.isCancellationRequested()) {
                     backend_.stop();
                     ready = startBackend();
                 }
