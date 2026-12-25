@@ -161,6 +161,11 @@ int serve() {
 } /* namespace */
 
 int runInferenceWorker() {
+    /**
+     * The startup flag selects this entry point. Verify that the inherited
+     * socket belongs to the parent process and the same user before reading
+     * the startup message and loading the model.
+     */
     if (!validPrivateChannel()) {
         return 1;
     }

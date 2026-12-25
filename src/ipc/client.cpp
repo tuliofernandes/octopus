@@ -52,6 +52,12 @@ void Client::connect(std::chrono::milliseconds timeout) {
         throw Error(ErrorCode::system, "unsafe Octopus socket");
     auto socket = localSocket();
     const auto address = endpoint.address();
+    /**
+     * This is the CLI end of the public connection. The daemon binds the same
+     * socket name in Server::Impl::open() and calls accept4() on its listener.
+     * A nonblocking connect may finish asynchronously, so poll for writability
+     * and read SO_ERROR before treating that case as connected.
+     */
     if (::connect(socket.get(), reinterpret_cast<const sockaddr *>(&address.value), address.size) <
         0) {
         if (errno != EINPROGRESS)
@@ -64,6 +70,10 @@ void Client::connect(std::chrono::milliseconds timeout) {
         if (error)
             connectionError(error);
     }
+    /**
+     * Compare the socket inode before and after connect and check the peer's
+     * UID. Publish the descriptor only after both checks pass.
+     */
     struct stat confirmed{};
     if (!sameUser(socket.get()) ||
         fstatat(endpoint.directory.get(), socket_name, &confirmed, AT_SYMLINK_NOFOLLOW) < 0 ||

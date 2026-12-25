@@ -174,6 +174,11 @@ struct InferenceWorker::Impl {
         if (!reaped()) {
             return false;
         }
+        /**
+         * The private inference channel is a socketpair. Both ends are already
+         * connected when created, with no listener or socket pathname. Keep one
+         * end in the daemon and map the other to wire::channel_fd during spawn.
+         */
         int descriptors[2];
         if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, descriptors) != 0) {
             return false;

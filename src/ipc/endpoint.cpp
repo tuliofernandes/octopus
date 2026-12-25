@@ -146,6 +146,11 @@ Fd &Fd::operator=(Fd &&other) noexcept {
 Address Endpoint::address() const {
     Address result;
     result.value.sun_family = AF_UNIX;
+    /**
+     * Each process already opened and checked the runtime directory. Resolve
+     * the socket name relative to that descriptor so a rename of an ancestor
+     * cannot redirect bind() or connect() to another directory.
+     */
     const auto pinned = "/proc/self/fd/" + std::to_string(directory.get()) + '/' + socket_name;
     std::memcpy(result.value.sun_path, pinned.c_str(), pinned.size() + 1);
     result.size = offsetof(sockaddr_un, sun_path) + pinned.size() + 1;

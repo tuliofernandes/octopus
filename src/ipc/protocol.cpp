@@ -109,6 +109,11 @@ std::string encode(const Message &message) {
 
 bool isControl(Type type) noexcept { return type == Type::Cancel || type == Type::ApprovalReply; }
 
+/**
+ * SOCK_STREAM delivers arbitrary byte ranges. Keep an incomplete NDJSON line
+ * across reads and emit each complete frame, even when one read contains
+ * several messages. Bound the retained bytes before appending.
+ */
 void Decoder::push(std::string_view bytes, const std::function<void(Message)> &emit) {
     while (!bytes.empty()) {
         const auto newline = bytes.find('\n');

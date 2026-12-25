@@ -77,6 +77,12 @@ struct Connection {
     bool closing = false;
 };
 
+/**
+ * The executor can enqueue frames here under mailbox_mutex. The poll loop
+ * owns the client sockets and moves frames into Connection::pending. Count
+ * bytes across both queues, including a partially written frame, so a slow
+ * reader remains subject to the same limit after the transfer.
+ */
 struct Mailbox {
     std::deque<std::string> pending;
     std::size_t bytes = 0;
@@ -111,6 +117,11 @@ struct Server::Impl {
         if (!wake)
             throw Error(ErrorCode::system, "unable to create IPC wake channel");
         const auto address = endpoint.address();
+        /**
+         * The process holds the endpoint lock before inspecting an old socket.
+         * bind() publishes the pathname, and listen() lets clients connect
+         * while this thread is still preparing to enter the poll loop.
+         */
         clearOrphan(endpoint, address);
         const auto original_mask = umask(0177);
         const int result =
@@ -150,6 +161,11 @@ struct Server::Impl {
 
     void acceptConnections() {
         for (std::size_t attempt = 0; attempt < 8; ++attempt) {
+            /**
+             * accept4() takes a queued Client::connect() from the listener. The
+             * listener remains open for later clients. This descriptor is
+             * private to the accepted connection and is checked before reads.
+             */
             Fd socket(accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK));
             if (!socket) {
                 if (errno == EINTR || errno == ECONNABORTED)
@@ -211,6 +227,10 @@ struct Server::Impl {
             connection.decoder.push(
                 {bytes.data(), static_cast<std::size_t>(count)}, [&](Message message) {
                     requireInput(id);
+                    /**
+                     * New requests advance the connection's sequence. Cancel
+                     * and ApprovalReply reuse the ID of work already admitted.
+                     */
                     if (!isControl(message.type)) {
                         if (message.request_id <= connection.last_id)
                             throw Error(ErrorCode::protocol, "non-increasing IPC request ID");
@@ -251,6 +271,11 @@ struct Server::Impl {
     void runOnce(const Handler &handle, const Disconnected &disconnected, int signal_fd,
                  const SignalHandler &signal) {
         transfer(disconnected);
+        /**
+         * eventfd wakes poll when another thread posts output or stops the
+         * server. The listener signals new clients, and signal_fd carries
+         * daemon lifecycle signals alongside the established connections.
+         */
         std::vector<pollfd> entries{
             {wake.get(), POLLIN, 0}, {listener.get(), POLLIN, 0}, {signal_fd, POLLIN, 0}};
         std::vector<ConnectionId> ids;

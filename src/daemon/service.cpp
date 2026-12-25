@@ -216,6 +216,11 @@ class Work {
             return ApprovalDecision::Cancel;
         }
 
+        /**
+         * The executor waits here while the IPC loop remains free to receive
+         * the answer or notice a disconnect. The wait releases approval_mutex_
+         * so Work::reply() or Work::cancel() can record the decision and wake it.
+         */
         approval_changed_.wait_until(lock, expires_, [&] {
             return approval_decision_.has_value() || cancellation.isCancellationRequested();
         });
@@ -370,6 +375,11 @@ Message completed(Work &work, const std::string &response) {
     return {Type::Completed, id, {{"text", ""}}};
 }
 
+/**
+ * The calling thread runs public IPC and handles short control requests. A
+ * single executor owns backend calls and turns. This lets status, cancellation
+ * and approval messages reach the daemon while inference or a tool is running.
+ */
 class Service {
   public:
     Service(ipc::Server &server, llm::Runtime &runtime, BackendLifecycle backend,
@@ -425,6 +435,11 @@ class Service {
         wakeup_.notify_one();
     }
 
+    /**
+     * Losing the connection cancels its active request. Defer destruction
+     * of its session to the executor, since unloading native modules can run
+     * callbacks that would otherwise block the public IPC loop.
+     */
     void disconnect(ConnectionId id) {
         std::lock_guard lock(mutex_);
         if (active_ && active_->connection == id)
@@ -528,6 +543,11 @@ class Service {
                          error(number, "not_ready", "The daemon is preparing inference.", true));
             return;
         }
+        /**
+         * The client supplies the backend epoch it observed via Status.
+         * Recovery moves the daemon to a new epoch, so an old request cannot
+         * enter the replacement worker just because it is ready again.
+         */
         if (payload["epoch"] != status_["epoch"]) {
             server_.post(
                 id, error(number, "stale_epoch", "Inference changed. Submit a new prompt.", true));
@@ -803,6 +823,10 @@ class Service {
             if (finished) {
                 answer_published =
                     publishResultLocked(finished->work, std::move(finished->result), lost_backend);
+                /**
+                 * Keep result publication and release of the active slot under
+                 * the same mutex used by admission and cancellation.
+                 */
                 active_.reset();
             }
         }
@@ -811,6 +835,10 @@ class Service {
             return recover;
 
         auto &work = finished->work;
+        /**
+         * If the final answer could not be queued, remove it from the session
+         * history. The runtime keeps results for tools that already executed.
+         */
         if (work.answer_committed && !answer_published)
             work.chat->runtime.withdrawLastAnswer();
         work.chat->accountHistory();

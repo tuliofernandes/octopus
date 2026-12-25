@@ -139,6 +139,11 @@ class ShapeLimits final : public nlohmann::json_sax<Json> {
 
 } /* namespace */
 
+/**
+ * The private worker channel sends length-prefixed MessagePack. As with the
+ * public socket, the receiver must assemble the header and payload from
+ * arbitrary stream reads.
+ */
 WriteResult writeMessage(int fd, const Json &message, Clock::time_point deadline,
                          const llm::CancellationToken *cancellation) {
     const auto bytes = Json::to_msgpack(message);
