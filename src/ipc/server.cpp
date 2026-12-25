@@ -183,10 +183,10 @@ struct Server::Impl {
                     dropped.push_back(id);
                     continue;
                 }
-                if (connection.pending.empty() && !mailbox.pending.empty()) {
-                    connection.last_progress = now;
-                    connection.pending.swap(mailbox.pending);
-                }
+                if (!connection.pending.empty() || mailbox.pending.empty())
+                    continue;
+                connection.last_progress = now;
+                connection.pending.swap(mailbox.pending);
             }
         }
         for (const auto id : dropped)
@@ -237,13 +237,14 @@ struct Server::Impl {
             return count != 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
         connection.last_progress = Clock::now();
         connection.offset += static_cast<std::size_t>(count);
-        if (connection.offset == frame.size()) {
-            const auto size = frame.size();
-            connection.offset = 0;
-            connection.pending.pop_front();
-            std::lock_guard<std::mutex> guard(mailbox_mutex);
-            mailboxes.at(id).bytes -= size;
-        }
+        if (connection.offset != frame.size())
+            return true;
+
+        const auto size = frame.size();
+        connection.offset = 0;
+        connection.pending.pop_front();
+        std::lock_guard<std::mutex> guard(mailbox_mutex);
+        mailboxes.at(id).bytes -= size;
         return true;
     }
 

@@ -40,11 +40,12 @@ bool sendBytes(int fd, const unsigned char *bytes, std::size_t length, Clock::ti
         if (sent > 0) {
             bytes += sent;
             length -= static_cast<std::size_t>(sent);
-        } else if (sent == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
-            return false;
-        } else if (!wait(fd, POLLOUT, deadline, cancellation != nullptr)) {
-            return false;
+            continue;
         }
+        if (sent == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
+            return false;
+        if (!wait(fd, POLLOUT, deadline, cancellation != nullptr))
+            return false;
     }
     return length == 0;
 }
@@ -71,12 +72,12 @@ class Reader {
             if (received > 0) {
                 bytes += received;
                 length -= static_cast<std::size_t>(received);
-            } else if (received == 0 ||
-                       (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
-                return false;
-            } else if (!wait(fd_, POLLIN, deadline_, cancellation_ != nullptr && !cancel_sent_)) {
-                return false;
+                continue;
             }
+            if (received == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
+                return false;
+            if (!wait(fd_, POLLIN, deadline_, cancellation_ != nullptr && !cancel_sent_))
+                return false;
         }
         return true;
     }

@@ -184,11 +184,11 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
                 finalization.remember(result);
                 const auto encoded = llm::appendToolResult(
                     history_, result, history_limit ? result_reservation - message_metadata : 0);
-                if (trace) {
-                    try {
-                        trace(call, nlohmann::json::parse(encoded), result.duration);
-                    } catch (...) {
-                    }
+                if (!trace)
+                    return;
+                try {
+                    trace(call, nlohmann::json::parse(encoded), result.duration);
+                } catch (...) {
                 }
             });
 
@@ -205,13 +205,13 @@ TurnResult Runtime::turn(const std::string &text, const core::CancellationToken 
         }
         if (batch == BatchStatus::Denied)
             return {TurnStatus::Denied, std::move(completion)};
-        if (search_policy.terminalMessage()) {
-            const auto &terminal_message = *search_policy.terminalMessage();
-            if (!appendAnswer(terminal_message))
-                return exceeded();
-            return {TurnStatus::Completed, llm::CompletionResult::success(
-                                               {{terminal_message}, llm::FinishReason::Stop, 0})};
-        }
+        const auto &terminal = search_policy.terminalMessage();
+        if (!terminal)
+            continue;
+        if (!appendAnswer(*terminal))
+            return exceeded();
+        return {TurnStatus::Completed,
+                llm::CompletionResult::success({{*terminal}, llm::FinishReason::Stop, 0})};
     }
 }
 

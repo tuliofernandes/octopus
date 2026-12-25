@@ -73,16 +73,17 @@ std::string textOf(xmlNode *node) {
         const auto c = static_cast<unsigned char>(raw[i]);
         if (c <= 32 || c == 127) {
             space = !result.empty();
-        } else if (c == 0xc2 && i + 1 < raw.size() &&
-                   static_cast<unsigned char>(raw[i + 1]) == 0xa0) {
+            continue;
+        }
+        if (c == 0xc2 && i + 1 < raw.size() && static_cast<unsigned char>(raw[i + 1]) == 0xa0) {
             ++i;
             space = !result.empty();
-        } else {
-            if (space)
-                result.push_back(' ');
-            space = false;
-            result.push_back(static_cast<char>(c));
+            continue;
         }
+        if (space)
+            result.push_back(' ');
+        space = false;
+        result.push_back(static_cast<char>(c));
     }
     return result;
 }

@@ -87,11 +87,13 @@ void Client::send(const Message &message, std::chrono::milliseconds timeout) {
             waitFor(impl_->socket.get(), POLLOUT, deadline);
             const auto count = ::send(impl_->socket.get(), frame.data() + offset,
                                       frame.size() - offset, MSG_NOSIGNAL);
-            if (count > 0)
+            if (count > 0) {
                 offset += static_cast<std::size_t>(count);
-            else if (count < 0 && errno == EINTR)
+                continue;
+            }
+            if (count < 0 && errno == EINTR)
                 throw Error(ErrorCode::interrupted, "IPC write interrupted");
-            else if (count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+            if (count == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
                 throw Error(ErrorCode::disconnected, "IPC connection closed during write");
         }
     } catch (const Error &error) {
@@ -124,13 +126,16 @@ Message Client::receive(std::chrono::milliseconds timeout) {
                 state.socket = {};
                 throw;
             }
-        } else if (count == 0) {
+            continue;
+        }
+        if (count == 0) {
             state.socket = {};
             state.decoder.finish();
             throw Error(ErrorCode::disconnected, "Octopus daemon closed the connection");
-        } else if (errno == EINTR) {
+        }
+        if (errno == EINTR)
             throw Error(ErrorCode::interrupted, "IPC read interrupted");
-        } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
             state.socket = {};
             throw Error(ErrorCode::disconnected, "IPC connection closed during read");
         }

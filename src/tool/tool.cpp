@@ -36,11 +36,12 @@ nlohmann::json resultPayload(const Result &result) {
     nlohmann::json payload = {{"status", statusName(result.status)}};
     if (result.output)
         payload["output"] = *result.output;
-    if (result.error) {
-        payload["error"] = {{"code", result.error->code}, {"message", result.error->message}};
-        if (result.error->details)
-            payload["error"]["details"] = *result.error->details;
-    }
+    if (!result.error)
+        return payload;
+
+    payload["error"] = {{"code", result.error->code}, {"message", result.error->message}};
+    if (result.error->details)
+        payload["error"]["details"] = *result.error->details;
     return payload;
 }
 
@@ -164,11 +165,11 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
             }
         }
         auto finish = [&](Result result) {
-            if (observer) {
-                try {
-                    observer->finished(event, result);
-                } catch (...) {
-                }
+            if (!observer)
+                return result;
+            try {
+                observer->finished(event, result);
+            } catch (...) {
             }
             return result;
         };
@@ -181,11 +182,11 @@ Result Executor::execute(const Call &call, const core::CancellationToken *cancel
                 : observer(value), event(start) {}
 
             void update(const ActivityDetail &detail) override {
-                if (observer) {
-                    try {
-                        observer->updated(event, detail);
-                    } catch (...) {
-                    }
+                if (!observer)
+                    return;
+                try {
+                    observer->updated(event, detail);
+                } catch (...) {
                 }
             }
         } sink(observer, event);

@@ -120,11 +120,11 @@ void logEvent(int stream, std::string_view message) {
     if (S_ISFIFO(status.st_mode) || S_ISCHR(status.st_mode)) {
         const auto path = "/proc/self/fd/" + std::to_string(stream);
         const int fd = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
-        if (fd >= 0) {
-            const auto ignored = write(fd, message.data(), message.size());
-            (void)ignored;
-            close(fd);
-        }
+        if (fd < 0)
+            return;
+        const auto ignored = write(fd, message.data(), message.size());
+        (void)ignored;
+        close(fd);
         return;
     }
     if (S_ISSOCK(status.st_mode)) {
@@ -209,14 +209,16 @@ class Work {
         approval_call_ = proposal.call_id;
         approval_decision_.reset();
         expires_ = Clock::now() + approval_timeout;
-        if (server_.post(connection,
-                         {Type::ApprovalRequired, request.request_id, std::move(payload)})) {
-            approval_changed_.wait_until(lock, expires_, [&] {
-                return approval_decision_.has_value() || cancellation.isCancellationRequested();
-            });
-        } else {
+        if (!server_.post(connection,
+                          {Type::ApprovalRequired, request.request_id, std::move(payload)})) {
             cancellation.cancel();
+            approval_id_.clear();
+            return ApprovalDecision::Cancel;
         }
+
+        approval_changed_.wait_until(lock, expires_, [&] {
+            return approval_decision_.has_value() || cancellation.isCancellationRequested();
+        });
         approval_id_.clear();
         if (cancellation.isCancellationRequested())
             return ApprovalDecision::Cancel;
@@ -443,11 +445,15 @@ class Service {
     void cancelWorkLocked(ConnectionId id, const Message &message) {
         require(message.payload.empty());
         const auto number = message.request_id;
-        const auto connection = connections_.find(id);
-        if (ownsActiveWork(id, number))
+        if (ownsActiveWork(id, number)) {
             active_->cancel();
-        else if (connection == connections_.end() || number != connection->second.last_turn)
-            server_.reject(id, error(number, "unknown_request", "Unknown cancellation target."));
+            return;
+        }
+
+        const auto connection = connections_.find(id);
+        if (connection != connections_.end() && number == connection->second.last_turn)
+            return;
+        server_.reject(id, error(number, "unknown_request", "Unknown cancellation target."));
     }
 
     void replyToApprovalLocked(ConnectionId id, const Message &message) {
@@ -520,20 +526,27 @@ class Service {
         if (status_["state"] != "ready") {
             server_.post(id,
                          error(number, "not_ready", "The daemon is preparing inference.", true));
-        } else if (payload["epoch"] != status_["epoch"]) {
+            return;
+        }
+        if (payload["epoch"] != status_["epoch"]) {
             server_.post(
                 id, error(number, "stale_epoch", "Inference changed. Submit a new prompt.", true));
-        } else if (active_) {
+            return;
+        }
+        if (active_) {
             server_.post(id, error(number, "busy", "Another request is in progress.", true));
-        } else if ((message.type == Type::OpenChat && connection.chat) ||
-                   (message.type == Type::Turn && !connection.chat)) {
+            return;
+        }
+        if ((message.type == Type::OpenChat && connection.chat) ||
+            (message.type == Type::Turn && !connection.chat)) {
             server_.post(
                 id, error(number, "session_state", "The chat session is in an invalid state."));
-        } else {
-            active_ = std::make_shared<Work>(id, message, connection.chat, server_, resume_stamp_,
-                                             resume_clock_);
-            wakeup_.notify_one();
+            return;
         }
+
+        active_ = std::make_shared<Work>(id, message, connection.chat, server_, resume_stamp_,
+                                         resume_clock_);
+        wakeup_.notify_one();
     }
 
     void requestRecovery() {
@@ -583,18 +596,21 @@ class Service {
             const bool vulkan = result.device == "vulkan";
             status_["device"] = vulkan ? "vulkan" : "cpu";
             logEvent(STDOUT_FILENO, vulkan ? "octopusd ready vulkan\n" : "octopusd ready cpu\n");
-        } else {
-            status_["state"] = "unavailable";
-            status_["reason"] = "worker_failed";
-            for (auto allowed : {"model_missing", "model_load_failed", "invalid_template",
-                                 "health_check_failed", "device_failed", "worker_start_failed",
-                                 "worker_timeout", "invalid_worker_configuration"}) {
-                if (result.reason == allowed)
-                    status_["reason"] = allowed;
-            }
-            logEvent(STDERR_FILENO, "octopusd unavailable\n");
+            return true;
         }
-        return ready;
+
+        status_["state"] = "unavailable";
+        status_["reason"] = "worker_failed";
+        for (auto allowed : {"model_missing", "model_load_failed", "invalid_template",
+                             "health_check_failed", "device_failed", "worker_start_failed",
+                             "worker_timeout", "invalid_worker_configuration"}) {
+            if (result.reason == allowed) {
+                status_["reason"] = allowed;
+                break;
+            }
+        }
+        logEvent(STDERR_FILENO, "octopusd unavailable\n");
+        return false;
     }
 
     Message openSession(Work &work) {
@@ -755,17 +771,19 @@ class Service {
                            "Inference was interrupted. Submit a new prompt after recovery.", true);
         }
 
-        if (result.type == Type::Completed) {
-            if (work.request.type == Type::OpenChat) {
-                connection->second.chat = work.chat;
-                status_["chat_available"] = true;
-            }
-            for (const auto &chunk : work.response_chunks) {
-                if (!server_.post(work.connection, chunk))
-                    return false;
-            }
+        if (result.type != Type::Completed) {
+            server_.post(work.connection, result);
+            return false;
         }
-        return server_.post(work.connection, result) && result.type == Type::Completed;
+        if (work.request.type == Type::OpenChat) {
+            connection->second.chat = work.chat;
+            status_["chat_available"] = true;
+        }
+        for (const auto &chunk : work.response_chunks) {
+            if (!server_.post(work.connection, chunk))
+                return false;
+        }
+        return server_.post(work.connection, result);
     }
 
     struct FinishedWork {
@@ -789,12 +807,13 @@ class Service {
             }
         }
 
-        if (finished && finished->work.request.type == Type::Turn) {
-            auto &work = finished->work;
-            if (work.answer_committed && !answer_published)
-                work.chat->runtime.withdrawLastAnswer();
-            work.chat->accountHistory();
-        }
+        if (!finished || finished->work.request.type != Type::Turn)
+            return recover;
+
+        auto &work = finished->work;
+        if (work.answer_committed && !answer_published)
+            work.chat->runtime.withdrawLastAnswer();
+        work.chat->accountHistory();
         return recover;
     }
 
@@ -817,11 +836,13 @@ class Service {
                     finished.emplace(FinishedWork{*work, executeWork(*work)});
                 const bool lost_backend = ready && !backend_.healthy();
 
-                if (finishWork(std::move(finished), lost_backend) &&
-                    !stopping_.isCancellationRequested()) {
-                    backend_.stop();
-                    ready = startBackend();
-                }
+                if (!finishWork(std::move(finished), lost_backend))
+                    continue;
+                if (stopping_.isCancellationRequested())
+                    break;
+
+                backend_.stop();
+                ready = startBackend();
             }
         } catch (...) {
             logEvent(STDERR_FILENO, "octopusd executor_failed\n");
@@ -861,10 +882,10 @@ class Service {
 int serve(llm::Runtime &runtime, BackendLifecycle backend,
           const std::filesystem::path &tool_resources, ResumeClock resume_clock) {
     for (int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO}) {
-        if (fcntl(fd, F_GETFD) == -1 && errno == EBADF) {
-            if (open("/dev/null", O_RDWR) != fd)
-                return 1;
-        }
+        if (fcntl(fd, F_GETFD) != -1 || errno != EBADF)
+            continue;
+        if (open("/dev/null", O_RDWR) != fd)
+            return 1;
     }
     Signals signals;
     try {

@@ -342,13 +342,15 @@ ProcessOutput runImpl(const ProcessRequest &request, const core::CancellationTok
                         observer(index == 0 ? ProcessStream::Stdout : ProcessStream::Stderr,
                                  std::string(buffer.data(), static_cast<std::size_t>(count)));
                     budget -= static_cast<std::size_t>(count);
-                } else if (count == 0) {
+                    continue;
+                }
+                if (count == 0) {
                     reader.reset();
-                    break;
-                } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-                    break;
-                else
-                    check(errno, "read");
+                    return;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+                    return;
+                check(errno, "read");
             }
         };
         while (!done) {

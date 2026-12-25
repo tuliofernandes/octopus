@@ -135,12 +135,12 @@ struct InferenceWorker::Impl {
             return true;
         }
         const auto waited = waitpid(pid, nullptr, WNOHANG);
-        if (waited == pid || (waited < 0 && errno == ECHILD)) {
-            pid = -1;
-            channel.reset();
-            return true;
-        }
-        return false;
+        if (waited != pid && !(waited < 0 && errno == ECHILD))
+            return false;
+
+        pid = -1;
+        channel.reset();
+        return true;
     }
 
     bool awaitExit(std::chrono::milliseconds duration) noexcept {
@@ -157,13 +157,15 @@ struct InferenceWorker::Impl {
     void stop(std::chrono::milliseconds grace) noexcept {
         channel.reset();
         device.clear();
-        if (!awaitExit(grace)) {
-            kill(pid, SIGTERM);
-            if (!awaitExit(250ms)) {
-                kill(pid, SIGKILL);
-                awaitExit(250ms);
-            }
-        }
+        if (awaitExit(grace))
+            return;
+
+        kill(pid, SIGTERM);
+        if (awaitExit(250ms))
+            return;
+
+        kill(pid, SIGKILL);
+        awaitExit(250ms);
     }
 
     bool alive() noexcept { return !reaped() && channel.get() >= 0; }
@@ -286,10 +288,9 @@ llm::TemplateRenderResult InferenceWorker::render(const llm::ChatTemplateRequest
     if (cancelled(impl_->turn_cancellation)) {
         return llm::TemplateRenderResult::failure("inference cancelled");
     }
-    if (response.is_object() && response.contains("text") && response.at("text").is_string()) {
-        return llm::TemplateRenderResult::success(response.at("text").get<std::string>());
-    }
-    return llm::TemplateRenderResult::failure("inference worker could not render the prompt");
+    if (!response.is_object() || !response.contains("text") || !response.at("text").is_string())
+        return llm::TemplateRenderResult::failure("inference worker could not render the prompt");
+    return llm::TemplateRenderResult::success(response.at("text").get<std::string>());
 }
 
 llm::InferenceResult InferenceWorker::generate(const llm::CompiledPrompt &prompt,
@@ -306,29 +307,31 @@ llm::InferenceResult InferenceWorker::generate(const llm::CompiledPrompt &prompt
     if (cancelled(cancellation)) {
         return llm::InferenceResult::success({{}, llm::FinishReason::Cancelled, 0});
     }
+    constexpr auto failure = "inference worker could not generate a completion";
     try {
-        if (response.is_object() && response.contains("text")) {
-            const auto finish = response.at("finish").get<llm::FinishReason>();
-            const auto tokens = response.at("tokens").get<int>();
-            if (finish < llm::FinishReason::Stop || finish > llm::FinishReason::Cancelled ||
-                tokens < 0 || tokens > options.max_tokens) {
+        if (!response.is_object())
+            return llm::InferenceResult::failure(failure);
+        if (!response.contains("text")) {
+            if (response.value("reason", "") == std::string_view("device_failed"))
                 impl_->stop(0ms);
-                return llm::InferenceResult::failure("invalid inference worker completion");
-            }
-            std::string text;
-            if (finish != llm::FinishReason::Cancelled) {
-                text = response.at("text").get<std::string>();
-            }
-            return llm::InferenceResult::success({std::move(text), finish, tokens});
+            return llm::InferenceResult::failure(failure);
         }
-        if (response.is_object() &&
-            response.value("reason", "") == std::string_view("device_failed")) {
+
+        const auto finish = response.at("finish").get<llm::FinishReason>();
+        const auto tokens = response.at("tokens").get<int>();
+        if (finish < llm::FinishReason::Stop || finish > llm::FinishReason::Cancelled ||
+            tokens < 0 || tokens > options.max_tokens) {
             impl_->stop(0ms);
+            return llm::InferenceResult::failure("invalid inference worker completion");
         }
+        if (finish == llm::FinishReason::Cancelled)
+            return llm::InferenceResult::success({{}, finish, tokens});
+        return llm::InferenceResult::success(
+            {response.at("text").get<std::string>(), finish, tokens});
     } catch (const wire::Json::exception &) {
         impl_->stop(0ms);
+        return llm::InferenceResult::failure(failure);
     }
-    return llm::InferenceResult::failure("inference worker could not generate a completion");
 }
 
 } /* namespace octopus::daemon */

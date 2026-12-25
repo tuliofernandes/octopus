@@ -36,13 +36,13 @@ void loadNativeTools(Registry &registry, const std::filesystem::path &root,
             requireTrusted(category.path(), true);
         for (const auto &tool : fs::directory_iterator(category.path())) {
             const auto manifest = tool.path() / "manifest.json";
-            if (tool.is_directory() && fs::exists(manifest)) {
-                if (context) {
-                    requireTrusted(tool.path(), true);
-                    requireTrusted(manifest, false);
-                }
-                manifests.push_back(tool.path());
+            if (!tool.is_directory() || !fs::exists(manifest))
+                continue;
+            if (context) {
+                requireTrusted(tool.path(), true);
+                requireTrusted(manifest, false);
             }
+            manifests.push_back(tool.path());
         }
     }
     std::sort(manifests.begin(), manifests.end());

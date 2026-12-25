@@ -31,12 +31,12 @@ std::string excerpt(const std::string &input, std::size_t limit) {
     for (const unsigned char c : clean) {
         if (c < 32 || c == 127) {
             result.push_back(' ');
-        } else {
-            if (c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '<' ||
-                c == '>')
-                result.push_back('\\');
-            result.push_back(static_cast<char>(c));
+            continue;
         }
+        if (c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '<' ||
+            c == '>')
+            result.push_back('\\');
+        result.push_back(static_cast<char>(c));
     }
     if (truncated)
         result += "…";

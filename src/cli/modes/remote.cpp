@@ -195,14 +195,15 @@ void approve(Remote &remote, const Message &event, const TerminalApprovalRequest
     if (interrupted || decision == tool::ApprovalDecision::Cancel ||
         token.isCancellationRequested()) {
         remote.client.send({Type::Cancel, event.request_id}, control_timeout);
-    } else {
-        remote.client.send({Type::ApprovalReply,
-                            event.request_id,
-                            {{"call_id", call},
-                             {"challenge", challenge},
-                             {"allow", decision == tool::ApprovalDecision::Allow}}},
-                           control_timeout);
+        return;
     }
+
+    remote.client.send({Type::ApprovalReply,
+                        event.request_id,
+                        {{"call_id", call},
+                         {"challenge", challenge},
+                         {"allow", decision == tool::ApprovalDecision::Allow}}},
+                       control_timeout);
 }
 
 void renderActivity(TranscriptRenderer &renderer, const Message &event) {
@@ -333,16 +334,18 @@ int ask(const CliOptions &options, Remote &remote) {
 
 TerminalCapabilities interactiveCapabilities() {
     auto capabilities = detectTerminalCapabilities(std::cin, std::cout);
-    if (capabilities.color &&
-        (!capabilities.terminal_foreground || !capabilities.response_background)) {
-        const auto colors = queryTerminalColors(STDIN_FILENO, STDOUT_FILENO);
-        if (colors.foreground)
-            capabilities.terminal_foreground = colors.foreground;
-        if (colors.background) {
-            capabilities.terminal_background = colors.background;
-            capabilities.response_background = deriveResponseBackground(*colors.background);
-        }
-    }
+    if (!capabilities.color ||
+        (capabilities.terminal_foreground && capabilities.response_background))
+        return capabilities;
+
+    const auto colors = queryTerminalColors(STDIN_FILENO, STDOUT_FILENO);
+    if (colors.foreground)
+        capabilities.terminal_foreground = colors.foreground;
+    if (!colors.background)
+        return capabilities;
+
+    capabilities.terminal_background = colors.background;
+    capabilities.response_background = deriveResponseBackground(*colors.background);
     return capabilities;
 }
 
@@ -427,14 +430,15 @@ int chat(Remote &remote) {
             renderer.stopSpinner();
             renderer.renderAssistant(reply.payload.at("text").get<std::string>());
             renderer.finishTurn();
-        } else {
-            renderer.clearActivity();
-            if (reply.type == Type::Error)
-                printError(reply);
-            renderer.finishInterruptedTurn();
-            if (reply.type == Type::Error && !reply.payload.at("recoverable").get<bool>())
-                return 1;
+            continue;
         }
+
+        renderer.clearActivity();
+        if (reply.type == Type::Error)
+            printError(reply);
+        renderer.finishInterruptedTurn();
+        if (reply.type == Type::Error && !reply.payload.at("recoverable").get<bool>())
+            return 1;
     }
 }
 

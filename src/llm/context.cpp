@@ -40,10 +40,10 @@ void appendConversation(Conversation &destination, const Conversation &source) {
     if (&destination == &source) {
         const auto copy = source.messages;
         destination.messages.insert(destination.messages.end(), copy.begin(), copy.end());
-    } else {
-        destination.messages.insert(destination.messages.end(), source.messages.begin(),
-                                    source.messages.end());
+        return;
     }
+    destination.messages.insert(destination.messages.end(), source.messages.begin(),
+                                source.messages.end());
 }
 
 void insertDeveloperInstruction(Conversation &conversation, std::string text) {
