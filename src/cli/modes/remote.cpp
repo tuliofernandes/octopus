@@ -90,6 +90,10 @@ class Remote {
                       << sanitizeTerminalText(client.endpointPath()) << '\n';
     }
 
+    /**
+     * A call like send(Type::Turn, {{"text", "Hello"}, {"epoch", 2}})
+     * adds a fresh request_id. The codec adds version and the LF delimiter.
+     */
     std::uint64_t send(Type type, Json payload = Json::object()) {
         if (request_ == ipc::max_request_id)
             protocolError();
@@ -98,6 +102,10 @@ class Remote {
         return id;
     }
 
+    /**
+     * For request 4, a decoded reply can be completed {"text":"Hello!"}.
+     * All events for that request, including any intermediate chunks, carry 4.
+     */
     Message response(std::uint64_t id, std::chrono::milliseconds timeout) {
         auto reply = client.receive(timeout);
         if (reply.request_id != id)
@@ -105,6 +113,11 @@ class Remote {
         return reply;
     }
 
+    /**
+     * Status sends {}. A ready daemon replies with completed and a payload like
+     * {"state":"ready","profile":"qwen35","device":"vulkan","epoch":2,"chat_available":true}.
+     * Subsequent inference requests use the reported epoch.
+     */
     Json status() {
         auto reply = response(send(Type::Status), control_timeout);
         if (reply.type != Type::Completed || !reply.payload.contains("state") ||
@@ -173,6 +186,11 @@ class ApprovalCancellation final : public core::CancellationToken {
     Clock::time_point deadline_;
 };
 
+/**
+ * An approval_required event can describe os.exec with call_id "call-1",
+ * arguments {"command":"pwd"} and cwd "/home/dev/project". The challenge and
+ * timeout_ms bind the user's decision to this particular event.
+ */
 void approve(Remote &remote, const Message &event, const TerminalApprovalRequester *requester) {
     const auto &data = event.payload;
     const auto ttl = data.at("timeout_ms").get<int>();
@@ -192,6 +210,11 @@ void approve(Remote &remote, const Message &event, const TerminalApprovalRequest
     const auto decision =
         requester ? requester->request({identity, permissions, arguments, call, cwd}, &token)
                   : tool::ApprovalDecision::Deny;
+    /**
+     * Control messages reuse the request ID of approval_required. Examples:
+     * cancel {} or approval_reply {"call_id":"call-1","allow":true,
+     * "challenge":"0123456789abcdef0123456789abcdef"}.
+     */
     if (interrupted || decision == tool::ApprovalDecision::Cancel ||
         token.isCancellationRequested()) {
         remote.client.send({Type::Cancel, event.request_id}, control_timeout);
@@ -206,6 +229,10 @@ void approve(Remote &remote, const Message &event, const TerminalApprovalRequest
                        control_timeout);
 }
 
+/**
+ * For example, tool_detail {"call_id":"call-1","stream":"stdout",
+ * "text":"/home/dev/project\n"} appears under the turn's tool activity.
+ */
 void renderActivity(TranscriptRenderer &renderer, const Message &event) {
     const auto &data = event.payload;
     switch (event.type) {
@@ -241,6 +268,13 @@ void renderActivity(TranscriptRenderer &renderer, const Message &event) {
     }
 }
 
+/**
+ * Messages below share the turn's request ID. With a large reply,
+ * assistant_chunk {"text":"Hello"} can be followed by completed {"text":""}.
+ * cancel {} targets the turn, and cancelled {} or error {"code":"busy",
+ * "message":"Another request is in progress.","recoverable":true} ends it.
+ * Tool and approval events can arrive before the terminal reply.
+ */
 Message turn(Remote &remote, std::uint64_t id, TranscriptRenderer *renderer = nullptr,
              const TerminalApprovalRequester *requester = nullptr, bool debug = false) {
     std::string text;
@@ -289,6 +323,7 @@ Message turn(Remote &remote, std::uint64_t id, TranscriptRenderer *renderer = nu
                 renderActivity(*renderer, *event);
             break;
         case Type::DebugTrace:
+            /* Payload example: {"event":"generation","success":true,"generated_tokens":6}. */
             if (!debug)
                 protocolError();
             std::cerr << event->payload.dump(-1, ' ', true) << '\n';
@@ -319,6 +354,10 @@ int ask(const CliOptions &options, Remote &remote) {
     const auto epoch = remote.ready(false, Clock::now() + startupTimeout());
     if (!epoch)
         return interrupted ? 130 : 1;
+    /**
+     * ask {"text":"Say hello","profile":"qwen35","epoch":2}
+     * typically returns completed {"text":"Hello!"} on the same request ID.
+     */
     const auto id = remote.send(
         Type::Ask, {{"text", options.prompt}, {"profile", "qwen35"}, {"epoch", *epoch}});
     const auto reply = turn(remote, id);
@@ -362,6 +401,10 @@ int chat(Remote &remote) {
             const auto epoch = remote.ready(interactive, deadline);
             if (!epoch)
                 return interrupted ? 130 : 1;
+            /**
+             * open_chat {"profile":"qwen35","epoch":2,"cwd":"/home/dev/project","debug":false}
+             * returns completed {} when the daemon has attached a session to this connection.
+             */
             const auto open = remote.response(
                 remote.send(
                     Type::OpenChat,
@@ -424,6 +467,10 @@ int chat(Remote &remote) {
         renderer.beginTurn();
         if (!debug)
             renderer.startSpinner();
+        /**
+         * turn {"text":"Hello","epoch":2} advances the session on this connection.
+         * A short successful reply is completed {"text":"Hello!"}.
+         */
         const auto id = remote.send(Type::Turn, {{"text", entry.text}, {"epoch", *epoch}});
         const auto reply = turn(remote, id, &renderer, &requester, debug);
         if (reply.type == Type::Completed) {
@@ -448,6 +495,9 @@ int runRemote(const CliOptions &options) {
     try {
         Remote remote;
         switch (options.mode) {
+        /**
+         * ping {} expects pong {} with the same request ID. It works during model load.
+         */
         case CliMode::Ping:
             if (remote.response(remote.send(Type::Ping), control_timeout).type != Type::Pong)
                 protocolError();

@@ -218,6 +218,10 @@ struct Server::Impl {
             throw InputClosed{};
     }
 
+    /**
+     * For example, {"version":1,"type":"turn","request_id":4,"payload":{"text":"Hello","epoch":2}}\n
+     * becomes one Turn message for the handler of the accepted connection.
+     */
     bool readOnce(ConnectionId id, Connection &connection, const Handler &handle) {
         std::array<char, 8192> bytes;
         const auto count = recv(connection.socket.get(), bytes.data(), bytes.size(), 0);
@@ -354,6 +358,11 @@ bool Server::reject(ConnectionId connection, const Message &error) {
     return error.type == Type::Error && enqueue(connection, error, true);
 }
 
+/**
+ * For example, replying to Ping request 1 queues the following NDJSON line
+ * on that client's mailbox before the loop can write it to the socket:
+ * {"version":1,"type":"pong","request_id":1,"payload":{}}\n
+ */
 bool Server::enqueue(ConnectionId connection, const Message &message, bool close_after_write) {
     auto &state = *impl_;
     if (state.stopping.load())

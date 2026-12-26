@@ -195,6 +195,11 @@ struct InferenceWorker::Impl {
         return true;
     }
 
+    /**
+     * Private messages are MessagePack. In JSON notation, the first transaction
+     * can send {"id":1,"operation":"start","model_path":"/models/qwen.gguf",
+     * "gpu_layers":99} and receive {"device":"vulkan","id":1}.
+     */
     wire::Json transact(wire::Json request, wire::Clock::time_point deadline,
                         const llm::CancellationToken *cancellation) {
         if (!alive() || cancelled(cancellation)) {
@@ -237,6 +242,10 @@ struct InferenceWorker::Impl {
                 return {false, {}, "worker_start_failed"};
             }
 
+            /**
+             * start carries model_path and gpu_layers. The child returns device on success,
+             * or a reason such as {"id":1,"reason":"model_missing"} on failure.
+             */
             const auto response = transact(
                 {{"operation", "start"}, {"model_path", model_path}, {"gpu_layers", layers}},
                 deadline, cancellation);
@@ -286,6 +295,13 @@ void InferenceWorker::setTurnCancellation(const llm::CancellationToken *cancella
     impl_->turn_cancellation = cancellation;
 }
 
+/**
+ * Example render request, in JSON notation before MessagePack encoding:
+ * {"id":2,"operation":"render","input":{"messages":[{"role":"user",
+ * "content":"Hello","calls":[],"call_id":""}],"tools":[],
+ * "add_generation_prompt":true,"reasoning":0}}
+ * The reply carries {"id":2,"text":"rendered prompt"} or a reason.
+ */
 llm::TemplateRenderResult InferenceWorker::render(const llm::ChatTemplateRequest &request) const {
     const auto response =
         impl_->transact({{"operation", "render"}, {"input", wire::encode(request)}},
@@ -298,6 +314,13 @@ llm::TemplateRenderResult InferenceWorker::render(const llm::ChatTemplateRequest
     return llm::TemplateRenderResult::success(response.at("text").get<std::string>());
 }
 
+/**
+ * Example generate request, shown without the remaining sampler options:
+ * {"id":3,"operation":"generate","input":{"prompt":"rendered prompt",
+ * "stops":[],"max_tokens":64}}.
+ * The reply is {"id":3,"text":"Hello!","finish":0,"tokens":2} or a reason.
+ * The finish field is a numeric FinishReason. Zero means Stop.
+ */
 llm::InferenceResult InferenceWorker::generate(const llm::CompiledPrompt &prompt,
                                                const llm::GenerationOptions &options,
                                                const llm::CancellationToken *cancellation,

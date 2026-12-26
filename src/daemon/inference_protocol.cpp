@@ -60,6 +60,10 @@ class Reader {
         while (length != 0) {
             if (!cancel_sent_ && cancelled(cancellation_)) {
                 deadline_ = std::min(deadline_, Clock::now() + cancel_grace_);
+                /**
+                 * Cancellation sends the standalone byte ff while a reply is pending.
+                 * There is no length prefix or MessagePack object around that byte.
+                 */
                 if (!sendBytes(fd_, &cancel_byte, 1, deadline_, nullptr)) {
                     return false;
                 }
@@ -143,6 +147,10 @@ class ShapeLimits final : public nlohmann::json_sax<Json> {
  * The private worker channel sends length-prefixed MessagePack. As with the
  * public socket, the receiver must assemble the header and payload from
  * arbitrary stream reads.
+ *
+ * Example for {"device":"vulkan","id":1}. The first four bytes encode the
+ * payload length in big-endian order. The 19 bytes after the bar are the map.
+ * 00 00 00 13 | 82 a6 64 65 76 69 63 65 a6 76 75 6c 6b 61 6e a2 69 64 01
  */
 WriteResult writeMessage(int fd, const Json &message, Clock::time_point deadline,
                          const llm::CancellationToken *cancellation) {

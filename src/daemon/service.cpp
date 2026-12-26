@@ -137,6 +137,10 @@ void logEvent(int stream, std::string_view message) {
     (void)ignored;
 }
 
+/**
+ * An error payload can be {"code":"busy","message":"Another request is in progress.",
+ * "recoverable":true}. The caller supplies the request ID for the envelope.
+ */
 Message error(std::uint64_t id, std::string_view code, std::string_view message,
               bool recoverable = false) {
     return {Type::Error, id, {{"code", code}, {"message", message}, {"recoverable", recoverable}}};
@@ -169,6 +173,10 @@ class Work {
         : connection(connection_id), request(message), chat(std::move(session)),
           cancellation(resume_stamp, resume_clock), server_(server) {}
 
+    /**
+     * For example, tool_started {"call_id":"call-1","label":"Running pwd"}
+     * uses this Work's connection and request ID for delivery.
+     */
     bool send(Type type, Json payload) {
         if (server_.post(connection, {type, request.request_id, std::move(payload)}))
             return true;
@@ -191,6 +199,12 @@ class Work {
         const auto key = challenge();
         if (key.empty())
             return ApprovalDecision::Deny;
+        /**
+         * approval_required payload example, with the original turn request ID:
+         * {"challenge":"0123456789abcdef0123456789abcdef","call_id":"call-1",
+         * "identity":"os.exec","permissions":["process.exec"],"arguments":{"command":"pwd"},
+         * "cwd":"/home/dev/project","timeout_ms":120000}.
+         */
         Json payload{{"challenge", key},
                      {"call_id", proposal.call_id},
                      {"identity", proposal.identity},
@@ -321,6 +335,12 @@ std::string validUtf8(std::string_view text) {
         .get<std::string>();
 }
 
+/**
+ * Example payloads on the same turn, correlated by call_id:
+ * tool_started  {"call_id":"call-1","label":"Running pwd"}
+ * tool_detail   {"call_id":"call-1","stream":"stdout","text":"/home/dev/project\n"}
+ * tool_finished {"call_id":"call-1","failed":false,"cancelled":false,"duration_ms":2.5}.
+ */
 class Activity final : public tool::ActivityObserver {
   public:
     explicit Activity(Work &work) : work_(work) {}
@@ -357,6 +377,10 @@ class Activity final : public tool::ActivityObserver {
     Work &work_;
 };
 
+/**
+ * A short answer yields completed {"text":"Hello!"}. A larger answer yields
+ * one or more assistant_chunk {"text":"..."} frames and completed {"text":""}.
+ */
 Message completed(Work &work, const std::string &response) {
     const auto id = work.request.request_id;
     const auto text = validUtf8(response);
@@ -457,6 +481,11 @@ class Service {
         return active_ && active_->connection == id && active_->request.request_id == request;
     }
 
+    /**
+     * cancel {} carries the target turn's request ID. An unmatched ID yields
+     * error {"code":"unknown_request","message":"Unknown cancellation target.",
+     * "recoverable":false} before the server closes that connection.
+     */
     void cancelWorkLocked(ConnectionId id, const Message &message) {
         require(message.payload.empty());
         const auto number = message.request_id;
@@ -471,6 +500,11 @@ class Service {
         server_.reject(id, error(number, "unknown_request", "Unknown cancellation target."));
     }
 
+    /**
+     * approval_reply {"call_id":"call-1","allow":true,
+     * "challenge":"0123456789abcdef0123456789abcdef"} reuses the turn request ID.
+     * A rejected reply produces error with code "invalid_approval".
+     */
     void replyToApprovalLocked(ConnectionId id, const Message &message) {
         const auto number = message.request_id;
         const auto &payload = message.payload;
@@ -486,6 +520,10 @@ class Service {
         server_.reject(id, error(number, "invalid_approval", "Invalid approval reply."));
     }
 
+    /**
+     * ping {} returns pong {}. status {} returns completed with a snapshot such
+     * as {"state":"ready","profile":"qwen35","device":"cpu","epoch":2,"chat_available":true}.
+     */
     void handle(ConnectionId id, const Message &message) {
         std::lock_guard lock(mutex_);
         checkResumeLocked();
@@ -509,6 +547,13 @@ class Service {
         }
     }
 
+    /**
+     * The payload depends on the requested operation:
+     * open_chat {"cwd":"/home/dev/project","profile":"qwen35","epoch":2,"debug":false}
+     * ask {"text":"Hello","profile":"qwen35","epoch":2}
+     * turn {"text":"Hello","epoch":2}.
+     * Admission can send an error immediately. Accepted work is passed to the executor.
+     */
     void admitWorkLocked(ConnectionId id, const Message &message) {
         const auto number = message.request_id;
         const auto &payload = message.payload;
@@ -687,6 +732,12 @@ class Service {
         Activity activity(work);
         chat::ToolTrace trace;
         chat::GenerationTrace generation;
+        /**
+         * Opt-in debug_trace payload examples:
+         * {"event":"generation","duration_ms":8,"success":true,"generated_tokens":6}
+         * {"event":"tool_result","call_id":"call-1","tool":"os.exec","arguments":{"command":"pwd"},
+         * "duration_ms":2.5,"result":{"status":"success"}}.
+         */
         if (session.debug) {
             trace = [&](const auto &call, const Json &result, auto elapsed) {
                 const auto duration =
@@ -775,6 +826,11 @@ class Service {
         return {active_, recovering_};
     }
 
+    /**
+     * Examples on the original request ID: open_chat ends in completed {},
+     * a cancelled turn ends in cancelled {}, and a turn with text ends in
+     * completed {"text":"Hello!"} after any assistant_chunk frames.
+     */
     bool publishResultLocked(Work &work, Message result, bool lost_backend) {
         if (result.type == Type::Error &&
             result.payload.value("code", "") == std::string_view("catalog_unavailable"))

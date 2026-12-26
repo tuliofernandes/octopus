@@ -82,6 +82,11 @@ void Client::connect(std::chrono::milliseconds timeout) {
     impl_->socket = std::move(socket);
 }
 
+/**
+ * A Ping message with request ID 1 becomes these UTF-8 bytes, including LF:
+ * {"version":1,"type":"ping","request_id":1,"payload":{}}\n
+ * The stream may accept only part of this line in one write.
+ */
 void Client::send(const Message &message, std::chrono::milliseconds timeout) {
     if (!impl_->socket)
         throw Error(ErrorCode::disconnected, "IPC connection is closed");
@@ -113,6 +118,11 @@ void Client::send(const Message &message, std::chrono::milliseconds timeout) {
     }
 }
 
+/**
+ * The bytes for the matching reply might arrive in several reads:
+ * {"version":1,"type":"pong","request_id":1,"payload":{}}\n
+ * Complete decoded messages wait in the queue until the caller takes them.
+ */
 Message Client::receive(std::chrono::milliseconds timeout) {
     auto &state = *impl_;
     const auto deadline = Clock::now() + timeout;

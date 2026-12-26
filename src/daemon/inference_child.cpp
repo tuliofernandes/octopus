@@ -121,6 +121,12 @@ wire::Json execute(inference::LlamaCppBackend &backend, const wire::Json &messag
 }
 
 int serve() {
+    /**
+     * Parent sends {"id":1,"operation":"start","model_path":"/models/qwen.gguf",
+     * "gpu_layers":99}. After the readiness probe, the child responds with
+     * {"device":"vulkan","id":1} or {"id":1,"reason":"model_missing"}.
+     * These objects are shown as JSON. The wire format is MessagePack.
+     */
     const auto init = wire::readMessage(fd, child_deadline);
     if (!init || init->at("operation") != "start") {
         return 1;
@@ -138,6 +144,11 @@ int serve() {
         return 1;
     }
 
+    /**
+     * After startup, render returns {"id":2,"text":"rendered prompt"}. Generate
+     * returns {"id":3,"text":"Hello!","finish":0,"tokens":2}. On failure the
+     * reply carries a reason, such as {"id":3,"reason":"generation_failed"}.
+     */
     while (const auto message = wire::readMessage(fd, child_deadline, true)) {
         const auto id = message->at("id").get<std::uint64_t>();
         if (id <= last_id) {
